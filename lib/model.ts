@@ -2333,6 +2333,25 @@ function clipStep(text: string): string {
   return result;
 }
 
+function riskTerms(category: string | null): string {
+  const lower = (category || '').toLowerCase();
+  if (lower.includes('dex') || lower.includes('liquidity')) return 'pool composition, impermanent-loss, oracle and withdrawal terms';
+  if (lower.includes('lend') || lower.includes('cdp') || lower.includes('collateral')) return 'liquidation, oracle, utilization and withdrawal terms';
+  if (lower.includes('staking') || lower.includes('restak') || lower.includes('btc')) return 'slashing, validator, lock-up and receipt-depeg terms';
+  if (lower.includes('derivative') || lower.includes('basis') || lower.includes('option') || lower.includes('synthetic')) return 'funding, liquidation, margin and oracle terms';
+  if (lower.includes('rwa') || lower.includes('index')) return 'issuer, custodian, redemption and liquidity terms';
+  if (lower.includes('prediction')) return 'market-resolution, oracle and settlement terms';
+  if (lower.includes('insurance')) return 'claims, cover-wording and capital-pool terms';
+  return 'contract, admin-key, withdrawal and liquidity terms';
+}
+
+function shortUsd(value: number): string {
+  if (value >= 1e9) return `$${(value / 1e9).toFixed(2)}B`;
+  if (value >= 1e6) return `$${(value / 1e6).toFixed(1)}M`;
+  if (value >= 1e3) return `$${Math.round(value / 1e3)}K`;
+  return `$${Math.round(value)}`;
+}
+
 export function farmSteps(p: SnapshotProtocol, age: number | null, depositUsd?: number): FarmStep[] {
   const name = displayName(p.name);
   const chain = chainLabel(p.chains);
@@ -2340,25 +2359,27 @@ export function farmSteps(p: SnapshotProtocol, age: number | null, depositUsd?: 
   const gas = gasRange(p.chains);
   const hold = holdDays(age);
   const action = categoryAction(p.category, name, chain, capital, gas);
+  const exitLevel = shortUsd(p.tvl_usd * 0.7);
+  const currentTvl = shortUsd(p.tvl_usd);
   const steps: FarmStep[] = [
     {
-      text: `Verify ${name}'s official app, docs and social accounts from its own website and DefiLlama page before connecting a wallet; ignore links in replies or ads. Capital at risk: $0; time: 10-15 minutes.`,
+      text: `Verify ${name}'s official app, docs, contract addresses and social accounts from its own website and DefiLlama page before connecting a wallet; ignore links in replies or ads. Capital at risk: $0; time: 10-15 minutes.`,
       cost: '$0',
       time: '10-15 minutes',
     },
     {
-      text: `Size the position at ${capital}; do not add leverage, and keep at least 20% of the farm bankroll in stable reserve for gas and exits. Capital at risk: ${capital}; time: 5-10 minutes.`,
+      text: `Size the position at ${capital}, fund a wallet on ${chain} with enough gas for entry, weekly actions and exit (about ${gas} per action), do not add leverage, and keep at least 20% of the farm bankroll in stable reserve. Capital at risk: ${capital}; time: 10-15 minutes.`,
       cost: capital,
-      time: '5-10 minutes',
+      time: '10-15 minutes',
     },
     { text: action, cost: capital, time: '20-30 minutes' },
     {
-      text: `Make one qualifying action, such as a deposit, borrow, swap or vote, every 7 days for 4-12 weeks so activity spans multiple snapshots; skip weeks when gas spikes. Cost: ${gas} per action; time: 10-15 minutes a week.`,
+      text: `Read ${name}'s ${riskTerms(p.category)} before increasing size, then make one qualifying action every 7 days for 4-12 weeks so activity spans multiple snapshots; use only the official app and skip weeks when gas spikes. Cost: ${gas} per action; time: 8-12 minutes a week.`,
       cost: gas,
-      time: '10-15 minutes a week',
+      time: '8-12 minutes a week',
     },
     {
-      text: `Hold the position for ${hold} days before withdrawing, and do not chase a token that has not been officially announced. Capital at risk: ${capital}; time: ${hold} days.`,
+      text: `Hold the position for ${hold} days before withdrawing, with an exit alert at ${exitLevel} TVL (30% below the snapshot's ${currentTvl}); exit early if that level breaks or rewards terms change, and do not chase a token that has not been officially announced. Capital at risk: ${capital}; time: ${hold} days.`,
       cost: capital,
       time: `${hold} days`,
     },
@@ -2368,7 +2389,7 @@ export function farmSteps(p: SnapshotProtocol, age: number | null, depositUsd?: 
       time: '10-15 minutes',
     },
     {
-      text: `Exit in one transaction, revoke token approvals on a block explorer, and log wallet, dates, amounts and transaction hashes; exit early if TVL falls 30% in a week or rewards terms change. Cost: ${gas} for exit and revocations; time: 20-30 minutes.`,
+      text: `Exit in one transaction, revoke token approvals on a block explorer, and log wallet, dates, amounts and transaction hashes so a later claim can be verified. Cost: ${gas} for exit and revocations; time: 20-30 minutes.`,
       cost: gas,
       time: '20-30 minutes',
     },
