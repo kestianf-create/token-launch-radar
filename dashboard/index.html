@@ -3,12 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Token Radar: pre-token protocols ranked by implied value</title>
+<meta name="color-scheme" content="dark">
+<title>Token Radar — pre-token launch board</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
-<a class="skip" href="#board">Skip to the board</a>
-<main id="board" tabindex="-1" aria-busy="true"></main>
+<a class="skip" href="#content">Skip to the board</a>
+<div id="app" class="app" aria-busy="false"></div>
+<dialog id="detail" class="sheet detail-sheet" aria-labelledby="detail-title"></dialog>
+<dialog id="method" class="sheet model-sheet" aria-labelledby="method-title"></dialog>
 <script src="../data.js"></script>
 <script src="app.js"></script>
 </body>

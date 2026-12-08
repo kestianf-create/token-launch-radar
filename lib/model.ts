@@ -301,6 +301,7 @@ export interface RadarData {
   audit: RadarAudit;
   model_spec: ModelSpec;
   category_offsets: Record<string, CategoryOffsetView>;
+  snapshot_sha256: string;
 }
 
 export class SnapshotError extends Error {
@@ -1517,6 +1518,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     audit,
     model_spec: modelSpec(fit, momentum, model, seeds.length),
     category_offsets: categoryOffsets,
+    snapshot_sha256: '',
   };
   radar.live_size = radar.live.length;
   return { board, radar };

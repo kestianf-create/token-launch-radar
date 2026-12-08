@@ -13,6 +13,7 @@
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input ../input/snapshot.json
 
+import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -42,8 +43,10 @@ if (!existsSync(inputFile)) {
 }
 const out = arg('output', process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
 
-const snapshot = parseSnapshot(readFileSync(inputFile, 'utf8'));
+const snapshotBytes = readFileSync(inputFile);
+const snapshot = parseSnapshot(snapshotBytes.toString('utf8'));
 const { board, radar } = buildRadar(snapshot);
+radar.snapshot_sha256 = createHash('sha256').update(snapshotBytes).digest('hex');
 const issue = boardIssue(board, snapshot, radar.audit);
 if (issue !== null) {
   process.stderr.write(`token radar: the model wrote a board the gate refuses: ${issue}\n`);
@@ -62,6 +65,7 @@ writeFileSync(
     audit: radar.audit,
     model_spec: radar.model_spec,
     category_offsets: radar.category_offsets,
+    snapshot_sha256: radar.snapshot_sha256,
   })}\n`,
 );
 writeFileSync(join(out, 'data.js'), dataScript(radar));
