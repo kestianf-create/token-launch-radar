@@ -75,7 +75,7 @@ export const MODEL: ModelConstants = {
   unknown_age_days: 365,
   peer_tvl_floor_usd: 15_000_000,
   peer_ratio_min: 0.01,
-  peer_ratio_max: 5,
+  peer_ratio_max: 3,
   robust_c: 1.5,
   robust_iterations: 40,
   category_shrink_k: 2,
@@ -96,7 +96,7 @@ export const MODEL: ModelConstants = {
   farm_tvl_fraction: 0.0002,
   farm_drop_share: 0.1,
   farm_horizon_weeks: 12,
-  farm_carry_rate: 0.045,
+  farm_carry_rate: 0.01,
   farm_hourly_threshold: 25,
   farm_action_count: 14,
   farm_crowding_multipliers: [0.5, 1, 2],
@@ -109,7 +109,7 @@ export const MODEL: ModelConstants = {
   nearest_peer_other_penalty: 0.6,
 };
 
-export const MODEL_VERSION = 'radar-5-quality-peers';
+export const MODEL_VERSION = 'radar-6-family-odds';
 
 export const EARLY_ROWS = 400;
 export const LIVE_ROWS = 32;
@@ -188,12 +188,27 @@ export interface ValuationEvidence {
   validation_note: string;
 }
 
+export interface PropensityContribution {
+  intercept: number;
+  age: number;
+  category: number;
+  family: number;
+  chain_count: number;
+  chain_mix: number;
+  age_curve: number;
+  size: number;
+  momentum: number;
+  noise: number;
+  total: number;
+}
+
 export interface TokenEvidence {
   model_version: string;
   label: string;
   propensity: number;
   odds: number;
   log_odds: number;
+  contributions: PropensityContribution;
   band: 'low' | 'medium' | 'high';
   selected_features: string[];
   category_evidence: {
@@ -668,6 +683,8 @@ interface ClassifiedProtocol {
 
 function peerReason(p: SnapshotProtocol, model: ModelConstants): string {
   if (p.mcap_usd === null || p.mcap_usd <= 0) return 'token-linked:no-usable-mcap';
+  const nonLaunchable = nonLaunchableReason(p);
+  if (nonLaunchable !== null) return `token-linked:non-launchable-${nonLaunchable}`;
   if (p.tvl_usd < model.peer_tvl_floor_usd) return 'token-linked:below-peer-tvl-floor';
   const ratio = p.mcap_usd / p.tvl_usd;
   if (ratio < model.peer_ratio_min || ratio > model.peer_ratio_max) return 'token-linked:ratio-outside-sane-band';
@@ -704,6 +721,7 @@ interface PeerSeed {
 function peerSeeds(protocols: SnapshotProtocol[], model: ModelConstants): PeerSeed[] {
   return protocols
     .filter((p) => hasTokenEvidence(p) && p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd >= model.peer_tvl_floor_usd)
+    .filter((p) => nonLaunchableReason(p) === null)
     .filter((p) => {
       const ratio = p.mcap_usd! / p.tvl_usd;
       return ratio >= model.peer_ratio_min && ratio <= model.peer_ratio_max;
@@ -1132,7 +1150,16 @@ function sizeCurveValue(p: SnapshotProtocol, fit: CurveFit, offsetLog10: number,
 
 const VALUATION_EXTRA_TERMS = ['momentum', 'maturity', 'chain', 'noise'] as const;
 type ValuationTerm = 'size' | 'category' | (typeof VALUATION_EXTRA_TERMS)[number];
-type PropensityTerm = 'age' | 'size' | 'momentum' | 'category' | 'chain' | 'noise';
+type PropensityTerm =
+  | 'age'
+  | 'size'
+  | 'momentum'
+  | 'category'
+  | 'family'
+  | 'chain'
+  | 'chain_mix'
+  | 'age_curve'
+  | 'noise';
 
 interface ValuationExtra {
   age: number | null;
@@ -1296,11 +1323,25 @@ interface PropensityRaw {
   momentum: number[];
   momentum_missing: number[];
   chain_log1p: number[];
+  family_token_rate: number[];
+  family_token_count_log1p: number[];
+  family_size_log1p: number[];
+  family_keys: string[];
   noise: number[];
   categories: Array<string | null>;
   category_keys: string[];
+  chain_keys: string[];
   folds: number[];
   year: Array<string | null>;
+}
+
+function familyKey(name: string): string {
+  const normalized = name
+    .toLowerCase()
+    .replace(/\s+v?\d+(\.\d+)?$/u, ' ')
+    .replace(/[^a-z0-9]+/gu, ' ')
+    .trim();
+  return normalized.split(/\s+/u)[0] ?? normalized;
 }
 
 function buildPropensityRaw(snapshot: Snapshot, model: ModelConstants, momentum: MomentumStats): PropensityRaw {
@@ -1312,11 +1353,32 @@ function buildPropensityRaw(snapshot: Snapshot, model: ModelConstants, momentum:
   const momentumValues: number[] = [];
   const momentumMissing: number[] = [];
   const chainLog1p: number[] = [];
+  const familyTokenRate: number[] = [];
+  const familyTokenCountLog1p: number[] = [];
+  const familySizeLog1p: number[] = [];
   const noise: number[] = [];
   const categories: Array<string | null> = [];
   const folds: number[] = [];
   const year: Array<string | null> = [];
+  const familyOf = protocols.map((protocol) => familyKey(protocol.name));
+  const familyStats = new Map<string, { rows: number; token_rows: number }>();
+  for (let i = 0; i < protocols.length; i++) {
+    const key = familyOf[i]!;
+    const stat = familyStats.get(key) ?? { rows: 0, token_rows: 0 };
+    stat.rows += 1;
+    stat.token_rows += labels[i]!;
+    familyStats.set(key, stat);
+  }
+  const chainFrequency = new Map<string, number>();
   for (const protocol of protocols) {
+    for (const chain of new Set(protocol.chains)) chainFrequency.set(chain, (chainFrequency.get(chain) ?? 0) + 1);
+  }
+  const chainKeys = [...chainFrequency.entries()]
+    .filter(([, count]) => count >= 20)
+    .map(([chain]) => chain)
+    .sort();
+  for (let index = 0; index < protocols.length; index++) {
+    const protocol = protocols[index]!;
     const age = ageDays(snapshot.as_of, protocol.listed_at);
     ageLog1p.push(age === null ? 0 : Math.log1p(age));
     ageMissing.push(age === null ? 1 : 0);
@@ -1325,6 +1387,12 @@ function buildPropensityRaw(snapshot: Snapshot, model: ModelConstants, momentum:
     momentumValues.push(protocol.change_7d === null ? 0 : evidence.winsorized_pct / 100);
     momentumMissing.push(protocol.change_7d === null ? 1 : 0);
     chainLog1p.push(Math.log1p(protocol.chains.length));
+    const family = familyStats.get(familyOf[index]!) ?? { rows: 1, token_rows: 0 };
+    const otherRows = Math.max(0, family.rows - 1);
+    const otherTokenRows = Math.max(0, family.token_rows - labels[index]!);
+    familyTokenRate.push(otherRows === 0 ? 0 : otherTokenRows / otherRows);
+    familyTokenCountLog1p.push(Math.log1p(otherTokenRows));
+    familySizeLog1p.push(Math.log1p(family.rows));
     noise.push(slugNoise(protocol.slug));
     categories.push(protocol.category);
     folds.push(foldFor(protocol.slug, model.propensity_cv_folds));
@@ -1340,9 +1408,14 @@ function buildPropensityRaw(snapshot: Snapshot, model: ModelConstants, momentum:
     momentum: momentumValues,
     momentum_missing: momentumMissing,
     chain_log1p: chainLog1p,
+    family_token_rate: familyTokenRate,
+    family_token_count_log1p: familyTokenCountLog1p,
+    family_size_log1p: familySizeLog1p,
+    family_keys: familyOf,
     noise,
     categories,
     category_keys: categoryKeys,
+    chain_keys: chainKeys,
     folds,
     year,
   };
@@ -1387,12 +1460,65 @@ function buildPropensityMatrix(
           X[i]!.push(key === category ? 1 : 0);
         }
       }
+    } else if (feature === 'family') {
+      const trainFamilyStats = new Map<string, { rows: number; token_rows: number }>();
+      for (const i of train) {
+        const key = raw.family_keys[i]!;
+        const stat = trainFamilyStats.get(key) ?? { rows: 0, token_rows: 0 };
+        stat.rows += 1;
+        stat.token_rows += raw.labels[i]!;
+        trainFamilyStats.set(key, stat);
+      }
+      const trainLocal = {
+        family_token_rate: new Array<number>(raw.protocols.length).fill(0),
+        family_token_count_log1p: new Array<number>(raw.protocols.length).fill(0),
+        family_size_log1p: new Array<number>(raw.protocols.length).fill(0),
+      };
+      for (let i = 0; i < raw.protocols.length; i++) {
+        const stat = trainFamilyStats.get(raw.family_keys[i]!) ?? { rows: 0, token_rows: 0 };
+        const inTrain = trainIndices.has(i) ? 1 : 0;
+        const otherRows = Math.max(0, stat.rows - inTrain);
+        const otherTokenRows = Math.max(0, stat.token_rows - (inTrain === 1 ? raw.labels[i]! : 0));
+        trainLocal.family_token_rate[i] = otherRows === 0 ? 0 : otherTokenRows / otherRows;
+        trainLocal.family_token_count_log1p[i] = Math.log1p(otherTokenRows);
+        trainLocal.family_size_log1p[i] = Math.log1p(stat.rows);
+      }
+      const specs: Array<{ key: keyof typeof trainLocal; name: string }> = [
+        { key: 'family_token_rate', name: 'family_other_token_rate_z' },
+        { key: 'family_token_count_log1p', name: 'family_other_token_count_log1p_z' },
+        { key: 'family_size_log1p', name: 'family_size_log1p_z' },
+      ];
+      for (const spec of specs) {
+        const values = train.map((i) => trainLocal[spec.key][i]!);
+        const center = mean(values);
+        const scale = standardDeviation(values, center);
+        names.push(spec.name);
+        for (let i = 0; i < X.length; i++) X[i]!.push((trainLocal[spec.key][i]! - center) / scale);
+      }
     } else if (feature === 'chain') {
       const values = train.map((i) => raw.chain_log1p[i]!);
       const center = mean(values);
       const scale = standardDeviation(values, center);
       names.push('chain_log1p_z');
       for (let i = 0; i < X.length; i++) X[i]!.push((raw.chain_log1p[i]! - center) / scale);
+    } else if (feature === 'chain_mix') {
+      for (const chain of raw.chain_keys) {
+        names.push(`chain:${chain}`);
+        for (let i = 0; i < X.length; i++) X[i]!.push(raw.protocols[i]!.chains.includes(chain) ? 1 : 0);
+      }
+    } else if (feature === 'age_curve') {
+      const specs: Array<{ name: string; value: (i: number) => number }> = [
+        { name: 'age_log1p_squared_z', value: (i) => raw.age_log1p[i]! ** 2 },
+        { name: 'age_log1p_cubed_z', value: (i) => raw.age_log1p[i]! ** 3 },
+        { name: 'age_x_size_z', value: (i) => raw.age_log1p[i]! * raw.size_log10[i]! },
+      ];
+      for (const spec of specs) {
+        const values = train.map((i) => spec.value(i));
+        const center = mean(values);
+        const scale = standardDeviation(values, center);
+        names.push(spec.name);
+        for (let i = 0; i < X.length; i++) X[i]!.push((spec.value(i) - center) / scale);
+      }
     } else {
       const values = train.map((i) => raw.noise[i]!);
       const center = mean(values);
@@ -1464,7 +1590,7 @@ function propensityAnalysis(
   snapshot: Snapshot,
   model: ModelConstants,
   momentum: MomentumStats,
-): { spec: PropensityModelSpec; bySlug: Map<string, { propensity: number; log_odds: number }> } {
+): { spec: PropensityModelSpec; bySlug: Map<string, { propensity: number; log_odds: number; contributions: PropensityContribution }> } {
   const raw = buildPropensityRaw(snapshot, model, momentum);
   const allIndices = new Set(raw.protocols.map((_, index) => index));
   const baseCv = evaluatePropensity(raw, [], model, 'cv');
@@ -1487,7 +1613,7 @@ function propensityAnalysis(
   let selected: PropensityTerm[] = [];
   let currentCv = baseCv;
   let currentWalk = baseWalk;
-  for (const term of ['age', 'size', 'momentum', 'category', 'chain', 'noise'] as PropensityTerm[]) {
+  for (const term of ['age', 'size', 'momentum', 'category', 'family', 'chain', 'chain_mix', 'age_curve', 'noise'] as PropensityTerm[]) {
     const attempted = [...selected, term];
     const cv = evaluatePropensity(raw, attempted, model, 'cv');
     const walk = evaluatePropensity(raw, attempted, model, 'walk');
@@ -1535,19 +1661,51 @@ function propensityAnalysis(
       effective_n: indices.length,
     };
   }
-  const bySlug = new Map<string, { propensity: number; log_odds: number }>();
+  const bySlug = new Map<string, { propensity: number; log_odds: number; contributions: PropensityContribution }>();
   for (let i = 0; i < raw.protocols.length; i++) {
     let z = 0;
-    for (let j = 0; j < beta.length; j++) z += X[i]![j]! * beta[j]!;
+    const contributions: PropensityContribution = {
+      intercept: 0,
+      age: 0,
+      category: 0,
+      family: 0,
+      chain_count: 0,
+      chain_mix: 0,
+      age_curve: 0,
+      size: 0,
+      momentum: 0,
+      noise: 0,
+      total: 0,
+    };
+    for (let j = 0; j < beta.length; j++) {
+      const contribution = X[i]![j]! * beta[j]!;
+      z += contribution;
+      const name = names[j]!;
+      if (name === 'intercept') contributions.intercept += contribution;
+      else if (name.startsWith('category:')) contributions.category += contribution;
+      else if (name.startsWith('family_')) contributions.family += contribution;
+      else if (name.startsWith('chain:')) contributions.chain_mix += contribution;
+      else if (name === 'chain_log1p_z') contributions.chain_count += contribution;
+      else if (name === 'age_log1p_squared_z' || name === 'age_log1p_cubed_z' || name === 'age_x_size_z') contributions.age_curve += contribution;
+      else if (name.startsWith('age_')) contributions.age += contribution;
+      else if (name.startsWith('size_')) contributions.size += contribution;
+      else if (name.startsWith('momentum_')) contributions.momentum += contribution;
+      else if (name.startsWith('noise_')) contributions.noise += contribution;
+    }
+    for (const key of Object.keys(contributions) as Array<keyof PropensityContribution>) {
+      contributions[key] = roundTo(contributions[key], 4);
+    }
+    contributions.total = roundTo(z, 4);
     bySlug.set(raw.protocols[i]!.slug, {
       propensity: clamp(sigmoid(z), 0.005, 0.995),
       log_odds: z,
+      contributions,
     });
   }
   const positives = raw.labels.reduce((sum, label) => sum + label, 0);
   const spec: PropensityModelSpec = {
     method:
-      'ridge-penalized logistic regression on snapshot cross-section with per-fold standardization and 10-fold cross-validation plus listed_at walk-forward cohorts',
+      'ridge-penalized logistic regression on snapshot cross-section with per-fold standardization, fold-local family-token evidence, chain-mix indicators and 10-fold cross-validation plus listed_at walk-forward cohorts',
     label: 'token-evidence propensity (prioritization odds, not a launch probability)',
     selected_features: selected,
     ridge_lambda: model.propensity_ridge_lambda,
@@ -1561,7 +1719,7 @@ function propensityAnalysis(
     coefficients,
     category_effects: categoryEffects,
     formula:
-      'propensity = sigmoid(intercept + selected feature terms); features are standardized on each training fold; category is ridge-shrunk one-hot',
+      'propensity = sigmoid(intercept + selected feature terms); continuous features are standardized on each training fold; category and chain mix are ridge-shrunk indicators; family features use other same-name-family rows only and are recomputed inside each validation training fold',
     note:
       'the outcome is whether the snapshot already contains symbol, gecko_id or market cap evidence; it is a cross-sectional prioritization prior, not a promise or an exact launch-date probability',
   };
@@ -2100,7 +2258,7 @@ function farmEconomicsFor(protocol: SnapshotProtocol, impliedValue: number, age:
     formula:
       'user_share_of_tvl = deposit_usd / (TVL + deposit_usd); gross_drop_usd = implied_value_usd * drop_share * user_share_of_tvl / crowding_multiplier; net_after_carry = gross - fees - carry',
     note:
-      'scenario economics, not a prediction or a promised airdrop: the base case assumes a 10% hypothetical drop shared pro-rata by TVL, a deposit capped at $10k and 0.02% of TVL, and base crowding 1x; hands-on hours are midpoints of active time ranges in the final farm steps, with passive holding days excluded; drop-share and crowding sensitivities show how the verdict moves',
+      'scenario economics, not a prediction or a promised airdrop: the base case assumes a 10% hypothetical drop shared pro-rata by TVL, a deposit capped at $10k and 0.02% of TVL, net capital carry of 1% a year after native position yield, and base crowding 1x; hands-on hours are midpoints of active time ranges in the final farm steps, with passive holding days excluded; drop-share and crowding sensitivities show how the verdict moves',
     sensitivity: {
       deposits_usd: model.farm_sensitivity_deposits.map((value) => Math.round(value)),
       crowding_multipliers: model.farm_crowding_multipliers,
@@ -2128,6 +2286,7 @@ interface Candidate {
   conditional: ConditionalValue;
   propensity: number;
   log_odds: number;
+  contributions: PropensityContribution;
   implied_value: number;
   farm: FarmEconomics;
 }
@@ -2144,7 +2303,7 @@ function bootstrapUncertainty(
   seeds: PeerSeed[],
   model: ModelConstants,
   valuation: FullValuationModel,
-  propensityBySlug: Map<string, { propensity: number; log_odds: number }>,
+  propensityBySlug: Map<string, { propensity: number; log_odds: number; contributions: PropensityContribution }>,
 ): Map<string, UncertaintyResult> {
   const values = new Map<string, number[]>();
   const ranks = new Map<string, number[]>();
@@ -2507,7 +2666,7 @@ function modelSpec(
     fit: {
       method:
         'weighted least squares of log10(mcap_usd) on log10(tvl_usd), iteratively reweighted with a Huber loss whose scale is 1.4826 times the median absolute residual',
-      peer_rule: `token-bearing rows with mcap_usd > 0, tvl_usd >= $${model.peer_tvl_floor_usd / 1_000_000}m and mcap_usd/tvl_usd in [${model.peer_ratio_min}x, ${model.peer_ratio_max}x]`,
+      peer_rule: `token-bearing rows with mcap_usd > 0, tvl_usd >= $${model.peer_tvl_floor_usd / 1_000_000}m and mcap_usd/tvl_usd in [${model.peer_ratio_min}x, ${model.peer_ratio_max}x], excluding custody, bridge, liquid-staking, wrapped/staked and versioned rows`,
       peers,
       iterations: fit.iterations,
       intercept: roundTo(fit.intercept, 4),
@@ -2623,7 +2782,23 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
   const candidates: Candidate[] = rankedProtocols.map((protocol) => {
     const age = ageDays(snapshot.as_of, protocol.listed_at);
     const conditional = valuation.valueFor(protocol, age);
-    const token = propensityBySlug.get(protocol.slug) ?? { propensity: propensitySpec.base_rate, log_odds: 0 };
+    const token = propensityBySlug.get(protocol.slug) ?? {
+      propensity: propensitySpec.base_rate,
+      log_odds: 0,
+      contributions: {
+        intercept: 0,
+        age: 0,
+        category: 0,
+        family: 0,
+        chain_count: 0,
+        chain_mix: 0,
+        age_curve: 0,
+        size: 0,
+        momentum: 0,
+        noise: 0,
+        total: 0,
+      },
+    };
     const implied = Math.max(1, Math.round(conditional.value * token.propensity));
     return {
       protocol,
@@ -2631,6 +2806,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
       conditional,
       propensity: token.propensity,
       log_odds: token.log_odds,
+      contributions: token.contributions,
       implied_value: implied,
       farm: farmEconomicsFor(protocol, implied, age, model),
     };
@@ -2743,6 +2919,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
         propensity: roundTo(candidate.propensity, 6),
         odds: roundTo(candidate.propensity / Math.max(1e-9, 1 - candidate.propensity), 4),
         log_odds: roundTo(candidate.log_odds, 4),
+        contributions: candidate.contributions,
         band,
         selected_features: propensitySpec.selected_features,
         category_evidence: {
