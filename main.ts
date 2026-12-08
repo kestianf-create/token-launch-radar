@@ -47,6 +47,7 @@ const snapshotBytes = readFileSync(inputFile);
 const snapshot = parseSnapshot(snapshotBytes.toString('utf8'));
 const { board, radar } = buildRadar(snapshot);
 radar.snapshot_sha256 = createHash('sha256').update(snapshotBytes).digest('hex');
+radar.board_rows_sha256 = createHash('sha256').update(JSON.stringify(board)).digest('hex');
 const issue = boardIssue(board, snapshot, radar.audit);
 if (issue !== null) {
   process.stderr.write(`token radar: the model wrote a board the gate refuses: ${issue}\n`);
@@ -66,6 +67,7 @@ writeFileSync(
     model_spec: radar.model_spec,
     category_offsets: radar.category_offsets,
     farm_verdict_counts: radar.farm_verdict_counts,
+    board_rows_sha256: radar.board_rows_sha256,
     snapshot_sha256: radar.snapshot_sha256,
   })}\n`,
 );
@@ -88,8 +90,8 @@ function copyFiles(from: string, to: string): string[] {
 
 copyFiles(join(here, 'dashboard'), join(out, 'dashboard'));
 const shots = copyFiles(join(here, 'screenshots'), join(out, 'screenshots'));
-if (shots.length < 3) {
-  process.stderr.write(`token radar: screenshots/ holds ${shots.length} image${shots.length === 1 ? '' : 's'}: hand in 3, the board, a detail view and a filtered view\n`);
+if (shots.length !== 4) {
+  process.stderr.write(`token radar: screenshots/ holds ${shots.length} image${shots.length === 1 ? '' : 's'}: hand in exactly 4, the board, a detail view, a filtered view and a method view\n`);
   process.exit(1);
 }
 for (const name of shots) {

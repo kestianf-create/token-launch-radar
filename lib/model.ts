@@ -54,6 +54,14 @@ export interface ModelConstants {
   farm_carry_rate: number;
   farm_hourly_threshold: number;
   farm_action_count: number;
+  farm_crowding_multipliers: number[];
+  farm_sensitivity_deposits: number[];
+  farm_sensitivity_drop_shares: number[];
+  farm_hands_on_min_hours: number;
+  farm_hands_on_cap_hours: number;
+  nearest_peer_count: number;
+  nearest_peer_adjacent_penalty: number;
+  nearest_peer_other_penalty: number;
 }
 
 export const MODEL: ModelConstants = {
@@ -86,14 +94,22 @@ export const MODEL: ModelConstants = {
   valuation_survival_rmse: 0.002,
   farm_deposit_cap_usd: 10_000,
   farm_tvl_fraction: 0.0002,
-  farm_drop_share: 0.075,
+  farm_drop_share: 0.1,
   farm_horizon_weeks: 12,
   farm_carry_rate: 0.045,
   farm_hourly_threshold: 25,
   farm_action_count: 14,
+  farm_crowding_multipliers: [0.5, 1, 2],
+  farm_sensitivity_deposits: [2_500, 10_000, 25_000],
+  farm_sensitivity_drop_shares: [0.05, 0.1, 0.15],
+  farm_hands_on_min_hours: 1,
+  farm_hands_on_cap_hours: 40,
+  nearest_peer_count: 4,
+  nearest_peer_adjacent_penalty: 0.15,
+  nearest_peer_other_penalty: 0.6,
 };
 
-export const MODEL_VERSION = 'radar-3-empirical-token-claim';
+export const MODEL_VERSION = 'radar-4-prorata-farm-10pct';
 
 export const EARLY_ROWS = 400;
 export const LIVE_ROWS = 32;
@@ -190,6 +206,16 @@ export interface TokenEvidence {
   note: string;
 }
 
+export interface FarmSensitivityCell {
+  drop_share: number;
+  requested_deposit_usd: number;
+  deposit_usd: number;
+  crowding_multiplier: number;
+  net_after_carry_usd: number;
+  net_per_hour_usd: number;
+  verdict: 'FARM NOW' | 'MARGINAL' | 'SKIP';
+}
+
 export interface FarmEconomics {
   version: string;
   token_value_basis: 'risk-adjusted-token-claim-value';
@@ -197,8 +223,10 @@ export interface FarmEconomics {
   deposit_cap_usd: number;
   deposit_usd: number;
   deposit_fraction_of_tvl: number;
-  deposit_share_of_token_value: number;
+  user_share_of_tvl: number;
+  tvl_denominator_usd: number;
   tvl_fraction_cap: number;
+  crowding_multiplier: number;
   drop_share: number;
   horizon_weeks: number;
   cheapest_chain: string | null;
@@ -215,6 +243,13 @@ export interface FarmEconomics {
   verdict: 'FARM NOW' | 'MARGINAL' | 'SKIP';
   formula: string;
   note: string;
+  sensitivity: {
+    deposits_usd: number[];
+    crowding_multipliers: number[];
+    drop_shares: number[];
+    cells: FarmSensitivityCell[];
+    note: string;
+  };
 }
 
 export interface Uncertainty {
@@ -223,6 +258,22 @@ export interface Uncertainty {
   value_usd: [number, number];
   rank: [number, number];
   confidence: string;
+}
+
+export interface NearestPeerEvidence {
+  slug: string;
+  name: string;
+  category: string | null;
+  tvl_usd: number;
+  mcap_usd: number;
+  ratio: number;
+  residual_log10: number;
+  cv_predicted_log10_mcap: number | null;
+  cv_error_log10: number | null;
+  tvl_distance_log10: number;
+  category_relation: 'same' | 'adjacent' | 'other';
+  category_penalty: number;
+  distance_score: number;
 }
 
 export interface BoardRow {
@@ -250,6 +301,7 @@ export interface BoardRow {
     propensity_features: string[];
   };
   valuation: ValuationEvidence;
+  nearest_peers: NearestPeerEvidence[];
   token_evidence: TokenEvidence;
   uncertainty: Uncertainty;
   farm_economics: FarmEconomics;
@@ -333,16 +385,26 @@ export interface FarmEconomicsSpec {
     carry_rate: number;
     hourly_threshold_usd: number;
     action_count: number;
+    base_crowding_multiplier: number;
+    crowding_multipliers: number[];
+    sensitivity_deposits_usd: number[];
+    sensitivity_drop_shares: number[];
+    hands_on_min_hours: number;
+    hands_on_cap_hours: number;
     gas_table: Record<string, number>;
   };
   formulas: {
     deposit: string;
+    user_share_of_tvl: string;
     gross_drop: string;
+    crowding: string;
     fees: string;
     carry: string;
+    hands_on: string;
     net_after_carry: string;
     net_per_hour: string;
     verdict: string;
+    sensitivity: string;
   };
   note: string;
 }
@@ -369,6 +431,40 @@ export interface PeerRow {
   log_mcap: number;
   residual_log10: number;
   weight: number;
+  cv_fold: number | null;
+  cv_predicted_log10_mcap: number | null;
+  cv_error_log10: number | null;
+}
+
+function nearestPeersFor(
+  candidate: { slug: string; category: string | null; tvl_usd: number },
+  peers: PeerRow[],
+  model: ModelConstants,
+): NearestPeerEvidence[] {
+  const x = Math.log10(Math.max(1, candidate.tvl_usd));
+  return peers
+    .filter((peer) => peer.slug !== candidate.slug)
+    .map((peer) => {
+      const tvlDistance = Math.abs(x - peer.log_tvl);
+      const category = categoryRelationFor(candidate.category, peer.category, model);
+      return {
+        slug: peer.slug,
+        name: peer.name,
+        category: peer.category,
+        tvl_usd: peer.tvl_usd,
+        mcap_usd: peer.mcap_usd,
+        ratio: peer.ratio,
+        residual_log10: peer.residual_log10,
+        cv_predicted_log10_mcap: peer.cv_predicted_log10_mcap,
+        cv_error_log10: peer.cv_error_log10,
+        tvl_distance_log10: roundTo(tvlDistance, 4),
+        category_relation: category.relation,
+        category_penalty: category.penalty,
+        distance_score: roundTo(tvlDistance + category.penalty, 4),
+      };
+    })
+    .sort((a, b) => (a.distance_score !== b.distance_score ? a.distance_score - b.distance_score : a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0))
+    .slice(0, model.nearest_peer_count);
 }
 
 export interface RowLedgerEntry {
@@ -415,6 +511,13 @@ export interface ModelSpec {
     shrinkage_k: number;
     clamp_log10: number;
     adjacency: Record<string, Array<[string, number]>>;
+  };
+  nearest_peers: {
+    method: string;
+    count: number;
+    distance: string;
+    category_penalty: { same: number; adjacent: number; other: number };
+    holdout: string;
   };
   momentum: {
     method: string;
@@ -464,6 +567,7 @@ export interface RadarData {
   model_spec: ModelSpec;
   category_offsets: Record<string, CategoryOffsetView>;
   farm_verdict_counts: Record<'FARM NOW' | 'MARGINAL' | 'SKIP', number>;
+  board_rows_sha256: string;
   snapshot_sha256: string;
 }
 
@@ -927,6 +1031,20 @@ function categoryOffsetFor(
     effective_n: roundTo(effective, 3),
     evidence,
   };
+}
+
+function categoryRelationFor(
+  candidate: string | null,
+  peer: string | null,
+  model: ModelConstants,
+): { relation: 'same' | 'adjacent' | 'other'; penalty: number } {
+  if (candidate === peer) return { relation: 'same', penalty: 0 };
+  if (candidate === null || peer === null) return { relation: 'other', penalty: model.nearest_peer_other_penalty };
+  const direct = (CATEGORY_ADJACENCY[candidate] ?? []).some(([name]) => name === peer);
+  const reverse = (CATEGORY_ADJACENCY[peer] ?? []).some(([name]) => name === candidate);
+  return direct || reverse
+    ? { relation: 'adjacent', penalty: model.nearest_peer_adjacent_penalty }
+    : { relation: 'other', penalty: model.nearest_peer_other_penalty };
 }
 
 interface MomentumStats {
@@ -1601,6 +1719,65 @@ function evaluateValuation(
   };
 }
 
+interface PeerHoldout {
+  fold: number;
+  predicted_log10_mcap: number;
+  error_log10: number;
+}
+
+function peerCrossValidation(
+  seeds: PeerSeed[],
+  terms: ValuationTerm[],
+  model: ModelConstants,
+  extras: Map<string, ValuationExtra>,
+): Map<string, PeerHoldout> {
+  const result = new Map<string, PeerHoldout>();
+  const sizeTerm = terms.includes('size');
+  const categoryTerm = terms.includes('category');
+  const extraTerms = terms.filter((term): term is (typeof VALUATION_EXTRA_TERMS)[number] =>
+    (VALUATION_EXTRA_TERMS as readonly string[]).includes(term),
+  );
+  for (let fold = 0; fold < model.propensity_cv_folds; fold++) {
+    const train: PeerSeed[] = [];
+    const test: PeerSeed[] = [];
+    for (const seed of seeds) {
+      if (foldFor(seed.slug, model.propensity_cv_folds) === fold) test.push(seed);
+      else train.push(seed);
+    }
+    if (train.length < 10 || test.length < 1) continue;
+    const fit = sizeTerm ? robustFit(train, model, Math.min(model.robust_iterations, 18)) : flatCurveFit(train);
+    const usableFit =
+      Number.isFinite(fit.intercept) && Number.isFinite(fit.slope) && Number.isFinite(fit.residual_scale)
+        ? fit
+        : flatCurveFit(train);
+    const stats = categoryTerm ? categoryStats(usableFit) : null;
+    const chainMean = mean(train.map((seed) => extras.get(seed.slug)?.chain_log1p ?? 0));
+    const basePrediction = (seed: PeerSeed): number => {
+      const curve = sizeTerm ? usableFit.intercept + usableFit.slope * seed.x : seed.x + usableFit.intercept;
+      const offset = stats === null ? 0 : categoryOffsetFor(seed.category, stats, model).offset_log10;
+      return curve + offset;
+    };
+    let beta: number[] = [];
+    if (extraTerms.length > 0) {
+      const trainX = train.map((seed) => extraTerms.map((term) => valuationFeature(term, seed, extras, chainMean, model)));
+      const trainResiduals = train.map((seed) => seed.y - basePrediction(seed));
+      beta = fitRidgeLinear(trainX, trainResiduals, model.valuation_ridge_lambda);
+    }
+    for (const seed of test) {
+      let predicted = basePrediction(seed);
+      for (let j = 0; j < extraTerms.length; j++) {
+        predicted += beta[j]! * valuationFeature(extraTerms[j]!, seed, extras, chainMean, model);
+      }
+      result.set(seed.slug, {
+        fold,
+        predicted_log10_mcap: roundTo(predicted, 4),
+        error_log10: roundTo(seed.y - predicted, 4),
+      });
+    }
+  }
+  return result;
+}
+
 function valuationValidationAnalysis(
   seeds: PeerSeed[],
   model: ModelConstants,
@@ -1822,31 +1999,90 @@ function cheapestChain(chains: string[]): { chain: string | null; gas: number } 
   return best;
 }
 
-function farmEconomicsFor(protocol: SnapshotProtocol, impliedValue: number, model: ModelConstants): FarmEconomics {
+function activeHoursFromStep(time: string, horizonWeeks: number): number | null {
+  const match = time.match(/(\d+(?:\.\d+)?)(?:\s*[–-]\s*(\d+(?:\.\d+)?))?\s*(minutes?|mins?|hours?|hrs?|days?|weeks?|months?)/i);
+  if (match === null) return null;
+  const low = Number(match[1]);
+  const high = match[2] === undefined ? low : Number(match[2]);
+  const unit = match[3]!.toLowerCase();
+  const midpoint = (low + high) / 2;
+  if (unit.startsWith('min')) {
+    const hours = midpoint / 60;
+    return /week|weekly/i.test(time) ? hours * horizonWeeks : hours;
+  }
+  if (unit.startsWith('hour') || unit.startsWith('hr')) {
+    return /week|weekly/i.test(time) ? midpoint * horizonWeeks : midpoint;
+  }
+  return null;
+}
+
+function handsOnHoursFromSteps(steps: FarmStep[], model: ModelConstants): number {
+  let hours = 0;
+  let parsed = 0;
+  for (const step of steps) {
+    const active = activeHoursFromStep(step.time, model.farm_horizon_weeks);
+    if (active !== null) {
+      hours += active;
+      parsed += 1;
+    }
+  }
+  if (parsed === 0) hours = steps.length * 0.25;
+  return roundTo(clamp(hours, model.farm_hands_on_min_hours, model.farm_hands_on_cap_hours), 2);
+}
+
+function farmVerdict(netAfterCarry: number, hours: number, model: ModelConstants): FarmEconomics['verdict'] {
+  const netPerHour = netAfterCarry / Math.max(0.01, hours);
+  return netAfterCarry > 0 && netPerHour >= model.farm_hourly_threshold
+    ? 'FARM NOW'
+    : netAfterCarry > 0 && netPerHour >= model.farm_hourly_threshold / 2
+      ? 'MARGINAL'
+      : 'SKIP';
+}
+
+function farmEconomicsFor(protocol: SnapshotProtocol, impliedValue: number, age: number | null, model: ModelConstants): FarmEconomics {
   const deposit = Math.max(1, Math.min(model.farm_deposit_cap_usd, protocol.tvl_usd * model.farm_tvl_fraction));
-  const depositShareOfTokenValue = clamp(deposit / Math.max(1, impliedValue), 0, 1);
-  const gross = impliedValue * model.farm_drop_share * depositShareOfTokenValue;
+  const steps = farmSteps(protocol, age, deposit);
+  const handsOnHours = handsOnHoursFromSteps(steps, model);
+  const userShare = deposit / Math.max(1, protocol.tvl_usd + deposit);
   const cheapest = cheapestChain(protocol.chains);
   const fees = cheapest.gas * model.farm_action_count;
   const carry = deposit * model.farm_carry_rate * (model.farm_horizon_weeks / 52);
+  const gross = (impliedValue * model.farm_drop_share * userShare) / 1;
   const netAfterCarry = gross - fees - carry;
-  const handsOnHours = 1 + 0.25 * model.farm_horizon_weeks;
   const netPerHour = netAfterCarry / handsOnHours;
-  const verdict: FarmEconomics['verdict'] =
-    netAfterCarry > 0 && netPerHour >= model.farm_hourly_threshold
-      ? 'FARM NOW'
-      : netAfterCarry > 0 && netPerHour >= model.farm_hourly_threshold / 2
-        ? 'MARGINAL'
-        : 'SKIP';
+  const verdict = farmVerdict(netAfterCarry, handsOnHours, model);
+  const cells: FarmSensitivityCell[] = [];
+  for (const dropShare of model.farm_sensitivity_drop_shares) {
+    for (const requested of model.farm_sensitivity_deposits) {
+      const sensitivityDeposit = Math.max(1, Math.min(requested, protocol.tvl_usd * model.farm_tvl_fraction));
+      const share = sensitivityDeposit / Math.max(1, protocol.tvl_usd + sensitivityDeposit);
+      for (const crowding of model.farm_crowding_multipliers) {
+        const scenarioGross = (impliedValue * dropShare * share) / crowding;
+        const scenarioCarry = sensitivityDeposit * model.farm_carry_rate * (model.farm_horizon_weeks / 52);
+        const scenarioNet = scenarioGross - fees - scenarioCarry;
+        cells.push({
+          drop_share: dropShare,
+          requested_deposit_usd: Math.round(requested),
+          deposit_usd: Math.round(sensitivityDeposit),
+          crowding_multiplier: crowding,
+          net_after_carry_usd: roundTo(scenarioNet, 2),
+          net_per_hour_usd: roundTo(scenarioNet / handsOnHours, 2),
+          verdict: farmVerdict(scenarioNet, handsOnHours, model),
+        });
+      }
+    }
+  }
   return {
-    version: 'farm-economics-1',
+    version: 'farm-economics-2',
     token_value_basis: 'risk-adjusted-token-claim-value',
     token_value_usd: Math.round(impliedValue),
     deposit_cap_usd: model.farm_deposit_cap_usd,
     deposit_usd: Math.round(deposit),
     deposit_fraction_of_tvl: roundTo(deposit / Math.max(1, protocol.tvl_usd), 8),
-    deposit_share_of_token_value: roundTo(depositShareOfTokenValue, 8),
+    user_share_of_tvl: roundTo(userShare, 10),
+    tvl_denominator_usd: Math.round(protocol.tvl_usd + deposit),
     tvl_fraction_cap: model.farm_tvl_fraction,
+    crowding_multiplier: 1,
     drop_share: model.farm_drop_share,
     horizon_weeks: model.farm_horizon_weeks,
     cheapest_chain: cheapest.chain,
@@ -1858,13 +2094,20 @@ function farmEconomicsFor(protocol: SnapshotProtocol, impliedValue: number, mode
     carry_rate: model.farm_carry_rate,
     carry_usd: roundTo(carry, 2),
     net_after_carry_usd: roundTo(netAfterCarry, 2),
-    hands_on_hours: roundTo(handsOnHours, 2),
+    hands_on_hours: handsOnHours,
     net_per_hour_usd: roundTo(netPerHour, 2),
     verdict,
     formula:
-      'gross_drop_usd = implied_value_usd * drop_share * min(1, deposit_usd / implied_value_usd); net_after_carry = gross - fees - carry',
+      'user_share_of_tvl = deposit_usd / (TVL + deposit_usd); gross_drop_usd = implied_value_usd * drop_share * user_share_of_tvl / crowding_multiplier; net_after_carry = gross - fees - carry',
     note:
-      'transparent scenario, not a forecast: deposit is capped at $10k and 0.02% of TVL; the 7.5% drop share is distributed pro-rata to the deposit share of token value; gas uses the cheapest chain listed',
+      'scenario economics, not a prediction or a promised airdrop: the base case assumes a 10% hypothetical drop shared pro-rata by TVL, a deposit capped at $10k and 0.02% of TVL, and base crowding 1x; hands-on hours are midpoints of active time ranges in the final farm steps, with passive holding days excluded; drop-share and crowding sensitivities show how the verdict moves',
+    sensitivity: {
+      deposits_usd: model.farm_sensitivity_deposits.map((value) => Math.round(value)),
+      crowding_multipliers: model.farm_crowding_multipliers,
+      drop_shares: model.farm_sensitivity_drop_shares,
+      cells,
+      note: 'scenario grid: 5% / 10% / 15% drop share crossed with deposits capped by the same 0.02% TVL fraction and 0.5x / 1x / 2x crowding; 0.5x crowding doubles the pro-rata drop and 2x halves it',
+    },
   };
 }
 
@@ -2256,6 +2499,19 @@ function modelSpec(
       clamp_log10: model.category_clamp_log10,
       adjacency: CATEGORY_ADJACENCY,
     },
+    nearest_peers: {
+      method:
+        'transparent comparable search over the priced peer set: distance_score = |log10(candidate TVL) - log10(peer TVL)| + category penalty',
+      count: model.nearest_peer_count,
+      distance: 'absolute log10 TVL distance plus 0 same-category, 0.15 direct-adjacency or 0.6 other-category penalty; ties sorted by slug',
+      category_penalty: {
+        same: 0,
+        adjacent: model.nearest_peer_adjacent_penalty,
+        other: model.nearest_peer_other_penalty,
+      },
+      holdout:
+        'peers carry deterministic 10-fold out-of-fold predictions and log10 errors from the selected valuation terms; holdout fields are null when a fold is too small',
+    },
     momentum: {
       method: '7-day TVL change minus the snapshot median, winsorized; candidate valuation term only if it survives validation',
       median_change_7d: roundTo(momentum.median_change_7d, 4),
@@ -2282,7 +2538,7 @@ function modelSpec(
     valuation_validation: valuationValidation,
     farm_economics: {
       method:
-        'transparent 12-week planning scenario using the risk-adjusted token-claim value, capped deposit, static cheapest-chain gas and hands-on time',
+        'transparent 12-week TVL-pro-rata scenario using the risk-adjusted token-claim value, capped deposit, crowding sensitivity and hands-on time parsed from the final farm steps',
       assumptions: {
         deposit_cap_usd: model.farm_deposit_cap_usd,
         max_fraction_of_tvl: model.farm_tvl_fraction,
@@ -2291,19 +2547,32 @@ function modelSpec(
         carry_rate: model.farm_carry_rate,
         hourly_threshold_usd: model.farm_hourly_threshold,
         action_count: model.farm_action_count,
+        base_crowding_multiplier: 1,
+        crowding_multipliers: model.farm_crowding_multipliers,
+        sensitivity_deposits_usd: model.farm_sensitivity_deposits,
+        sensitivity_drop_shares: model.farm_sensitivity_drop_shares,
+        hands_on_min_hours: model.farm_hands_on_min_hours,
+        hands_on_cap_hours: model.farm_hands_on_cap_hours,
         gas_table: FARM_GAS_TABLE,
       },
       formulas: {
         deposit: 'deposit_usd = max(1, min($10,000, TVL * 0.0002))',
-        gross_drop: 'gross_drop_usd = implied_value_usd * drop_share * min(1, deposit_usd / implied_value_usd)',
+        user_share_of_tvl: 'user_share_of_tvl = deposit_usd / (TVL + deposit_usd)',
+        gross_drop:
+          'gross_drop_usd = implied_value_usd * hypothetical_drop_share * user_share_of_tvl / crowding_multiplier',
+        crowding: 'base crowding_multiplier = 1; sensitivity uses 0.5x, 1x and 2x',
         fees: 'fees_usd = cheapest_chain_gas_per_action_usd * action_count',
         carry: 'carry_usd = deposit_usd * carry_rate * horizon_weeks / 52',
+        hands_on:
+          'hands_on_hours = clamp(sum of midpoints of active minute/hour ranges in final farm_steps, with weekly cadence multiplied by horizon_weeks, 1h, 40h); passive holding days excluded',
         net_after_carry: 'net_after_carry_usd = gross_drop_usd - fees_usd - carry_usd',
-        net_per_hour: 'net_per_hour_usd = net_after_carry_usd / (1 + 0.25 * horizon_weeks)',
+        net_per_hour: 'net_per_hour_usd = net_after_carry_usd / hands_on_hours',
         verdict: 'FARM NOW if net_after_carry_usd > 0 and net_per_hour_usd >= $25; MARGINAL at >= $12.50/hour; otherwise SKIP',
+        sensitivity:
+          'scenario grid: 5% / 10% / 15% drop share crossed with deposits of $2,500 / $10,000 / $25,000 (capped by 0.02% of TVL) and 0.5x / 1x / 2x crowding',
       },
       note:
-        'the drop share and gas are assumptions for planning, not predictions; the token claim itself is not promised',
+        'scenario economics, not a prediction: the 10% base drop share, crowding and gas are planning assumptions; the token claim itself is not promised',
     },
     farm_steps: {
       method:
@@ -2341,7 +2610,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
       propensity: token.propensity,
       log_odds: token.log_odds,
       implied_value: implied,
-      farm: farmEconomicsFor(protocol, implied, model),
+      farm: farmEconomicsFor(protocol, implied, age, model),
     };
   });
 
@@ -2354,6 +2623,30 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
   });
 
   const uncertainty = bootstrapUncertainty(candidates, seeds, model, valuation, propensityBySlug);
+  const peerHoldout = peerCrossValidation(seeds, valuationValidation.selected_terms, model, valuationExtras);
+  const protocolBySlug = new Map(snapshot.protocols.map((p) => [p.slug, p]));
+  const peerRows: PeerRow[] = fit.rows
+    .map((row) => {
+      const source = protocolBySlug.get(row.slug);
+      const holdout = peerHoldout.get(row.slug);
+      return {
+        slug: row.slug,
+        name: source?.name ?? row.slug,
+        category: row.category,
+        chains: source?.chains ?? [],
+        tvl_usd: row.tvl_usd,
+        mcap_usd: row.mcap_usd,
+        ratio: roundTo(row.ratio, 4),
+        log_tvl: roundTo(row.x, 4),
+        log_mcap: roundTo(row.y, 4),
+        residual_log10: roundTo(row.residual, 4),
+        weight: roundTo(row.weight, 4),
+        cv_fold: holdout?.fold ?? null,
+        cv_predicted_log10_mcap: holdout?.predicted_log10_mcap ?? null,
+        cv_error_log10: holdout?.error_log10 ?? null,
+      };
+    })
+    .sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
 
   const board: BoardRow[] = candidates.map((candidate, index) => {
     const p = candidate.protocol;
@@ -2421,6 +2714,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
         formula: `${conditionalFormula} * token_evidence_propensity`,
         validation_note: valuationValidation.note,
       },
+      nearest_peers: nearestPeersFor(p, peerRows, model),
       token_evidence: {
         model_version: MODEL_VERSION,
         label: 'token-evidence propensity (prioritization odds, not a launch probability)',
@@ -2453,30 +2747,6 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
   const audit = auditFor(classified, board.length, snapshot.watchlist.length);
   audit.peer_curve_peers = seeds.length;
 
-  const peerRows: PeerRow[] = fit.rows
-    .map((row) => ({
-      slug: row.slug,
-      name: '',
-      category: row.category,
-      chains: [],
-      tvl_usd: row.tvl_usd,
-      mcap_usd: row.mcap_usd,
-      ratio: roundTo(row.ratio, 4),
-      log_tvl: roundTo(row.x, 4),
-      log_mcap: roundTo(row.y, 4),
-      residual_log10: roundTo(row.residual, 4),
-      weight: roundTo(row.weight, 4),
-    }))
-    .sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
-  const protocolBySlug = new Map(snapshot.protocols.map((p) => [p.slug, p]));
-  for (const peer of peerRows) {
-    const source = protocolBySlug.get(peer.slug);
-    if (source !== undefined) {
-      peer.name = source.name;
-      peer.chains = source.chains;
-    }
-  }
-
   const allCategories: Array<string | null> = [
     ...rankedProtocols.map((p) => p.category),
     ...fit.rows.map((row) => row.category),
@@ -2502,6 +2772,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     model_spec: modelSpec(fit, momentum, model, seeds.length, propensitySpec, valuationValidation),
     category_offsets: categoryOffsets,
     farm_verdict_counts: farmVerdictCounts,
+    board_rows_sha256: '',
     snapshot_sha256: '',
   };
   radar.live_size = radar.live.length;
