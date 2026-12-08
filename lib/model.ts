@@ -2354,9 +2354,10 @@ function shortUsd(value: number): string {
 
 export function farmSteps(p: SnapshotProtocol, age: number | null, depositUsd?: number): FarmStep[] {
   const name = displayName(p.name);
-  const chain = chainLabel(p.chains);
+  const cheapest = cheapestChain(p.chains);
+  const chain = cheapest.chain ?? chainLabel(p.chains);
   const capital = depositUsd === undefined ? capitalRange(p.tvl_usd) : `$${Math.round(depositUsd).toLocaleString('en-US')}`;
-  const gas = gasRange(p.chains);
+  const gas = cheapest.gas < 1 ? `$${cheapest.gas.toFixed(2)}` : `$${cheapest.gas.toFixed(0)}`;
   const hold = holdDays(age);
   const action = categoryAction(p.category, name, chain, capital, gas);
   const exitLevel = shortUsd(p.tvl_usd * 0.7);
