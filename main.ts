@@ -65,6 +65,7 @@ writeFileSync(
     audit: radar.audit,
     model_spec: radar.model_spec,
     category_offsets: radar.category_offsets,
+    farm_verdict_counts: radar.farm_verdict_counts,
     snapshot_sha256: radar.snapshot_sha256,
   })}\n`,
 );

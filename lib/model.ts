@@ -42,6 +42,18 @@ export interface ModelConstants {
   maturity_full_days: number;
   bootstrap_resamples: number;
   bootstrap_seed: number;
+  propensity_ridge_lambda: number;
+  propensity_cv_folds: number;
+  propensity_survival_brier: number;
+  valuation_ridge_lambda: number;
+  valuation_survival_rmse: number;
+  farm_deposit_cap_usd: number;
+  farm_tvl_fraction: number;
+  farm_drop_share: number;
+  farm_horizon_weeks: number;
+  farm_carry_rate: number;
+  farm_hourly_threshold: number;
+  farm_action_count: number;
 }
 
 export const MODEL: ModelConstants = {
@@ -67,9 +79,21 @@ export const MODEL: ModelConstants = {
   maturity_full_days: 1460,
   bootstrap_resamples: 240,
   bootstrap_seed: 2654435761,
+  propensity_ridge_lambda: 1,
+  propensity_cv_folds: 10,
+  propensity_survival_brier: 0.0005,
+  valuation_ridge_lambda: 1,
+  valuation_survival_rmse: 0.002,
+  farm_deposit_cap_usd: 10_000,
+  farm_tvl_fraction: 0.0002,
+  farm_drop_share: 0.075,
+  farm_horizon_weeks: 12,
+  farm_carry_rate: 0.045,
+  farm_hourly_threshold: 25,
+  farm_action_count: 14,
 };
 
-export const MODEL_VERSION = 'radar-2-robust-peer-curve';
+export const MODEL_VERSION = 'radar-3-empirical-token-claim';
 
 export const EARLY_ROWS = 400;
 export const LIVE_ROWS = 32;
@@ -88,12 +112,14 @@ export interface MomentumEvidence {
   winsorize_low_pct: number;
   winsorize_high_pct: number;
   multiplier: number;
+  applied: boolean;
   note: string;
 }
 
 export interface MaturityEvidence {
   age_days: number | null;
   multiplier: number;
+  applied: boolean;
   note: string;
 }
 
@@ -139,22 +165,61 @@ export interface ValuationEvidence {
   };
   momentum: MomentumEvidence;
   maturity: MaturityEvidence;
+  applied_terms: string[];
   combined_multiplier: number;
   base_value_usd: number;
   formula: string;
+  validation_note: string;
 }
 
-export interface LaunchSignal {
+export interface TokenEvidence {
+  model_version: string;
   label: string;
-  score_0_100: number;
-  band: 'elevated' | 'moderate' | 'speculative';
-  timing: string;
-  drivers: string[];
+  propensity: number;
+  odds: number;
+  log_odds: number;
+  band: 'low' | 'medium' | 'high';
+  selected_features: string[];
+  category_evidence: {
+    category: string | null;
+    token_rate: number | null;
+    logit_coefficient: number;
+    effective_n: number;
+  };
+  formula: string;
+  note: string;
+}
+
+export interface FarmEconomics {
+  version: string;
+  token_value_basis: 'risk-adjusted-token-claim-value';
+  token_value_usd: number;
+  deposit_cap_usd: number;
+  deposit_usd: number;
+  deposit_fraction_of_tvl: number;
+  deposit_share_of_token_value: number;
+  tvl_fraction_cap: number;
+  drop_share: number;
+  horizon_weeks: number;
+  cheapest_chain: string | null;
+  gas_per_action_usd: number;
+  action_count: number;
+  fees_usd: number;
+  gross_drop_usd: number;
+  net_of_fees_usd: number;
+  carry_rate: number;
+  carry_usd: number;
+  net_after_carry_usd: number;
+  hands_on_hours: number;
+  net_per_hour_usd: number;
+  verdict: 'FARM NOW' | 'MARGINAL' | 'SKIP';
+  formula: string;
   note: string;
 }
 
 export interface Uncertainty {
   method: string;
+  basis: 'risk-adjusted-token-claim-value';
   value_usd: [number, number];
   rank: [number, number];
   confidence: string;
@@ -174,19 +239,112 @@ export interface BoardRow {
   symbol: string | null;
   token_status: 'pre-token';
   age_days: number | null;
+  conditional_launch_value_usd: number;
   implied_value_usd: number;
-  implied_value_kind: 'conditional-launch-valuation';
+  implied_value_kind: 'risk-adjusted-token-claim-value';
+  implied_value_formula: string;
   model: {
-    base_multiple: number;
-    growth_pct: number;
-    growth_multiplier: number;
-    maturity_multiplier: number;
     age_days: number | null;
+    chain_count: number;
+    valuation_terms: string[];
+    propensity_features: string[];
   };
   valuation: ValuationEvidence;
-  launch_signal: LaunchSignal;
+  token_evidence: TokenEvidence;
   uncertainty: Uncertainty;
+  farm_economics: FarmEconomics;
   farm_steps: string[];
+}
+
+export interface PropensityValidationRow {
+  term: string;
+  features: string[];
+  selected: boolean;
+  survives: boolean;
+  cv_brier: number;
+  cv_auc: number;
+  walk_forward_brier: number;
+  walk_forward_auc: number;
+  delta_cv_brier: number | null;
+  delta_walk_forward_brier: number | null;
+  note: string;
+}
+
+export interface PropensityModelSpec {
+  method: string;
+  label: string;
+  selected_features: string[];
+  ridge_lambda: number;
+  survival_brier_improvement: number;
+  cv_folds: number;
+  walk_forward: string;
+  base_rate: number;
+  token_evidence_rows: number;
+  input_rows: number;
+  validation: PropensityValidationRow[];
+  coefficients: Record<string, number>;
+  category_effects: Record<string, { token_rate: number; logit_coefficient: number; effective_n: number }>;
+  formula: string;
+  note: string;
+}
+
+export interface ValuationValidationRow {
+  term: string;
+  features: string[];
+  selected: boolean;
+  survives: boolean;
+  cv_rmse_log10: number;
+  cv_median_miss_multiple: number;
+  walk_forward_rmse_log10: number;
+  walk_forward_median_miss_multiple: number;
+  delta_cv_rmse_log10: number | null;
+  delta_walk_forward_rmse_log10: number | null;
+  note: string;
+}
+
+export interface ValuationValidationSpec {
+  method: string;
+  selected_terms: string[];
+  ridge_lambda: number;
+  survival_rmse_improvement: number;
+  cv_folds: number;
+  walk_forward: string;
+  terms: ValuationValidationRow[];
+  range_honesty: {
+    nominal_coverage: number;
+    cv_coverage: number;
+    cv_holdout_predictions: number;
+    cv_median_interval_width_log10: number;
+    walk_forward_coverage: number;
+    walk_forward_holdout_predictions: number;
+    walk_forward_median_interval_width_log10: number;
+    note: string;
+  };
+  note: string;
+}
+
+export interface FarmEconomicsSpec {
+  method: string;
+  assumptions: {
+    deposit_cap_usd: number;
+    max_fraction_of_tvl: number;
+    hypothetical_drop_share: number;
+    horizon_weeks: number;
+    carry_rate: number;
+    hourly_threshold_usd: number;
+    action_count: number;
+    gas_table: Record<string, number>;
+  };
+  formulas: {
+    deposit: string;
+    gross_drop: string;
+    fees: string;
+    carry: string;
+    net_after_carry: string;
+    net_per_hour: string;
+    verdict: string;
+  };
+  note: string;
 }
 
 export interface LiveRow {
@@ -237,6 +395,12 @@ export interface ModelSpec {
   version: string;
   target: string;
   formula: string;
+  semantics: {
+    conditional_launch_value: string;
+    token_evidence_propensity: string;
+    implied_value: string;
+    launch_probability: string;
+  };
   fit: {
     method: string;
     peer_rule: string;
@@ -273,11 +437,9 @@ export interface ModelSpec {
     seed: number;
     confidence: string;
   };
-  launch_signal: {
-    method: string;
-    weights: { size: number; momentum: number; age: number; category: number };
-    note: string;
-  };
+  propensity: PropensityModelSpec;
+  valuation_validation: ValuationValidationSpec;
+  farm_economics: FarmEconomicsSpec;
   farm_steps: {
     method: string;
     count: number;
@@ -301,6 +463,7 @@ export interface RadarData {
   audit: RadarAudit;
   model_spec: ModelSpec;
   category_offsets: Record<string, CategoryOffsetView>;
+  farm_verdict_counts: Record<'FARM NOW' | 'MARGINAL' | 'SKIP', number>;
   snapshot_sha256: string;
 }
 
@@ -343,13 +506,6 @@ function quantile(sorted: number[], q: number): number {
   const high = Math.ceil(position);
   if (low === high) return sorted[low]!;
   return sorted[low]! * (high - position) + sorted[high]! * (position - low);
-}
-
-function compactUsd(value: number): string {
-  if (value >= 1_000_000_000) return `$${roundTo(value / 1_000_000_000, 2)}B`;
-  if (value >= 1_000_000) return `$${roundTo(value / 1_000_000, 1)}M`;
-  if (value >= 1_000) return `$${Math.round(value / 1_000)}K`;
-  return `$${Math.round(value)}`;
 }
 
 export function ageDays(asOf: string, listedAt: string | null): number | null {
@@ -797,7 +953,7 @@ function momentumStats(protocols: SnapshotProtocol[], model: ModelConstants): Mo
   };
 }
 
-function momentumFor(p: SnapshotProtocol, stats: MomentumStats, model: ModelConstants): MomentumEvidence {
+function momentumFor(p: SnapshotProtocol, stats: MomentumStats, model: ModelConstants, applied = false): MomentumEvidence {
   if (p.change_7d === null) {
     return {
       raw_change_7d: null,
@@ -807,7 +963,10 @@ function momentumFor(p: SnapshotProtocol, stats: MomentumStats, model: ModelCons
       winsorize_low_pct: roundTo(stats.low_relative_pct, 4),
       winsorize_high_pct: roundTo(stats.high_relative_pct, 4),
       multiplier: 1,
-      note: 'no 7-day TVL change recorded; momentum treated as neutral',
+      applied,
+      note: applied
+        ? 'no 7-day TVL change recorded; momentum treated as neutral'
+        : 'momentum is shown for context only and was not validated for final value',
     };
   }
   const relative = p.change_7d - stats.median_change_7d;
@@ -821,20 +980,25 @@ function momentumFor(p: SnapshotProtocol, stats: MomentumStats, model: ModelCons
     winsorize_low_pct: roundTo(stats.low_relative_pct, 4),
     winsorize_high_pct: roundTo(stats.high_relative_pct, 4),
     multiplier: roundTo(multiplier, 6),
-    note: 'relative to the snapshot median, winsorized at the 2nd and 98th percentiles',
+    applied,
+    note: applied
+      ? 'relative to the snapshot median, winsorized at the 2nd and 98th percentiles'
+      : 'momentum is shown for context only and was not validated for final value',
   };
 }
 
-function maturityFor(age: number | null, model: ModelConstants): MaturityEvidence {
+function maturityFor(age: number | null, model: ModelConstants, applied = false): MaturityEvidence {
   const position = age === null ? 0.5 : clamp(age / model.maturity_full_days, 0, 1);
   const multiplier = model.maturity_low + (model.maturity_high - model.maturity_low) * position;
   return {
     age_days: age,
     multiplier: roundTo(multiplier, 6),
-    note:
-      age === null
+    applied,
+    note: applied
+      ? age === null
         ? 'listed_at is missing; maturity factor uses the neutral midpoint'
-        : 'modest seasoning curve: new listings slightly discounted, four-year records slightly premium',
+        : 'modest seasoning curve: new listings slightly discounted, four-year records slightly premium'
+      : 'age is shown for context only and was not validated for final value',
   };
 }
 
@@ -845,6 +1009,863 @@ function sizeCurveValue(p: SnapshotProtocol, fit: CurveFit, offsetLog10: number,
   const value = base * momentumMultiplier * maturityMultiplier;
   if (!Number.isFinite(value)) return 1;
   return clamp(value, 1, 100_000_000_000_000);
+}
+
+
+const VALUATION_EXTRA_TERMS = ['momentum', 'maturity', 'chain', 'noise'] as const;
+type ValuationTerm = 'size' | 'category' | (typeof VALUATION_EXTRA_TERMS)[number];
+type PropensityTerm = 'age' | 'size' | 'momentum' | 'category' | 'chain' | 'noise';
+
+interface ValuationExtra {
+  age: number | null;
+  momentum: number;
+  chain_log1p: number;
+  noise: number;
+  year: string | null;
+}
+
+interface ValuationMetrics {
+  rmse: number;
+  median_miss: number;
+  coverage: number;
+  median_width: number;
+  count: number;
+  covered: number;
+}
+
+interface ConditionalValue {
+  value: number;
+  base_value: number;
+  log10_prediction: number;
+  offset: CategoryOffset;
+  momentum: MomentumEvidence;
+  maturity: MaturityEvidence;
+  extra_log10: number;
+  applied_terms: string[];
+}
+
+function mean(values: number[]): number {
+  return values.length === 0 ? 0 : values.reduce((sum, value) => sum + value, 0) / values.length;
+}
+
+function standardDeviation(values: number[], center = mean(values)): number {
+  if (values.length === 0) return 1;
+  const variance = values.reduce((sum, value) => sum + (value - center) ** 2, 0) / values.length;
+  return Math.sqrt(variance) > 1e-9 ? Math.sqrt(variance) : 1;
+}
+
+function slugNoise(slug: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < slug.length; i++) {
+    hash ^= slug.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0) / 4294967296;
+}
+
+function foldFor(slug: string, folds: number): number {
+  return Math.abs(Math.floor(slugNoise(slug) * folds)) % folds;
+}
+
+function solveLinearSystem(matrix: number[][], vector: number[]): number[] | null {
+  const n = vector.length;
+  const augmented = matrix.map((row, i) => [...row, vector[i]!]);
+  for (let col = 0; col < n; col++) {
+    let pivot = col;
+    for (let row = col + 1; row < n; row++) {
+      if (Math.abs(augmented[row]![col]!) > Math.abs(augmented[pivot]![col]!)) pivot = row;
+    }
+    if (Math.abs(augmented[pivot]![col]!) < 1e-12) continue;
+    if (pivot !== col) [augmented[col], augmented[pivot]] = [augmented[pivot]!, augmented[col]!];
+    const divisor = augmented[col]![col]!;
+    for (let row = col + 1; row < n; row++) {
+      const factor = augmented[row]![col]! / divisor;
+      if (factor === 0) continue;
+      for (let c = col; c <= n; c++) augmented[row]![c]! -= factor * augmented[col]![c]!;
+    }
+  }
+  const solution = new Array<number>(n).fill(0);
+  for (let i = n - 1; i >= 0; i--) {
+    let value = augmented[i]![n]!;
+    for (let j = i + 1; j < n; j++) value -= augmented[i]![j]! * solution[j]!;
+    const divisor = augmented[i]![i]!;
+    solution[i] = Math.abs(divisor) < 1e-12 ? 0 : value / divisor;
+  }
+  return solution;
+}
+
+function sigmoid(value: number): number {
+  if (value >= 0) return 1 / (1 + Math.exp(-value));
+  const exp = Math.exp(value);
+  return exp / (1 + exp);
+}
+
+function fitRidgeLogistic(X: number[][], y: number[], lambda: number, maxIterations = 25): number[] {
+  const columns = X[0]?.length ?? 0;
+  const beta = new Array<number>(columns).fill(0);
+  for (let iteration = 0; iteration < maxIterations; iteration++) {
+    const hessian = Array.from({ length: columns }, () => new Array<number>(columns).fill(0));
+    const gradient = new Array<number>(columns).fill(0);
+    for (let i = 0; i < X.length; i++) {
+      const row = X[i]!;
+      let z = 0;
+      for (let j = 0; j < columns; j++) z += row[j]! * beta[j]!;
+      const p = sigmoid(z);
+      const weight = Math.max(p * (1 - p), 1e-6);
+      const residual = y[i]! - p;
+      for (let j = 0; j < columns; j++) {
+        const xj = row[j]!;
+        gradient[j]! += xj * residual;
+        for (let k = 0; k < columns; k++) hessian[j]![k]! += weight * xj * row[k]!;
+      }
+    }
+    for (let j = 1; j < columns; j++) {
+      gradient[j]! -= lambda * beta[j]!;
+      hessian[j]![j]! += lambda;
+    }
+    const step = solveLinearSystem(hessian, gradient);
+    if (step === null) break;
+    let movement = 0;
+    for (let j = 0; j < columns; j++) {
+      beta[j]! += step[j]!;
+      movement += Math.abs(step[j]!);
+    }
+    if (movement < 1e-7) break;
+  }
+  return beta;
+}
+
+function fitRidgeLinear(X: number[][], y: number[], lambda: number): number[] {
+  const columns = X[0]?.length ?? 0;
+  if (columns === 0) return [];
+  const hessian = Array.from({ length: columns }, () => new Array<number>(columns).fill(0));
+  const gradient = new Array<number>(columns).fill(0);
+  for (let i = 0; i < X.length; i++) {
+    const row = X[i]!;
+    for (let j = 0; j < columns; j++) {
+      gradient[j]! += row[j]! * y[i]!;
+      for (let k = 0; k < columns; k++) hessian[j]![k]! += row[j]! * row[k]!;
+    }
+  }
+  for (let j = 0; j < columns; j++) hessian[j]![j]! += lambda;
+  return solveLinearSystem(hessian, gradient) ?? new Array<number>(columns).fill(0);
+}
+
+function aucScore(labels: number[], scores: number[]): number {
+  const positives = labels.reduce((sum, label) => sum + label, 0);
+  const negatives = labels.length - positives;
+  if (positives === 0 || negatives === 0) return 0.5;
+  const order = scores.map((score, index) => ({ score, index })).sort((a, b) => a.score - b.score);
+  const ranks = new Array<number>(scores.length).fill(0);
+  for (let i = 0; i < order.length; ) {
+    let j = i + 1;
+    while (j < order.length && order[j]!.score === order[i]!.score) j++;
+    const average = (i + 1 + j) / 2;
+    for (let k = i; k < j; k++) ranks[order[k]!.index] = average;
+    i = j;
+  }
+  let positiveRankSum = 0;
+  for (let i = 0; i < labels.length; i++) if (labels[i] === 1) positiveRankSum += ranks[i]!;
+  return (positiveRankSum - (positives * (positives + 1)) / 2) / (positives * negatives);
+}
+
+interface PropensityRaw {
+  protocols: SnapshotProtocol[];
+  labels: number[];
+  age_log1p: number[];
+  age_missing: number[];
+  size_log10: number[];
+  momentum: number[];
+  momentum_missing: number[];
+  chain_log1p: number[];
+  noise: number[];
+  categories: Array<string | null>;
+  category_keys: string[];
+  folds: number[];
+  year: Array<string | null>;
+}
+
+function buildPropensityRaw(snapshot: Snapshot, model: ModelConstants, momentum: MomentumStats): PropensityRaw {
+  const protocols = snapshot.protocols;
+  const labels = protocols.map((p) => (hasTokenEvidence(p) ? 1 : 0));
+  const ageLog1p: number[] = [];
+  const ageMissing: number[] = [];
+  const sizeLog10: number[] = [];
+  const momentumValues: number[] = [];
+  const momentumMissing: number[] = [];
+  const chainLog1p: number[] = [];
+  const noise: number[] = [];
+  const categories: Array<string | null> = [];
+  const folds: number[] = [];
+  const year: Array<string | null> = [];
+  for (const protocol of protocols) {
+    const age = ageDays(snapshot.as_of, protocol.listed_at);
+    ageLog1p.push(age === null ? 0 : Math.log1p(age));
+    ageMissing.push(age === null ? 1 : 0);
+    sizeLog10.push(Math.log10(Math.max(1, protocol.tvl_usd)));
+    const evidence = momentumFor(protocol, momentum, model, false);
+    momentumValues.push(protocol.change_7d === null ? 0 : evidence.winsorized_pct / 100);
+    momentumMissing.push(protocol.change_7d === null ? 1 : 0);
+    chainLog1p.push(Math.log1p(protocol.chains.length));
+    noise.push(slugNoise(protocol.slug));
+    categories.push(protocol.category);
+    folds.push(foldFor(protocol.slug, model.propensity_cv_folds));
+    year.push(protocol.listed_at === null ? null : protocol.listed_at.slice(0, 4));
+  }
+  const categoryKeys = [...new Set(categories.map((category) => category ?? NULL_CATEGORY_KEY))].sort();
+  return {
+    protocols,
+    labels,
+    age_log1p: ageLog1p,
+    age_missing: ageMissing,
+    size_log10: sizeLog10,
+    momentum: momentumValues,
+    momentum_missing: momentumMissing,
+    chain_log1p: chainLog1p,
+    noise,
+    categories,
+    category_keys: categoryKeys,
+    folds,
+    year,
+  };
+}
+
+function buildPropensityMatrix(
+  raw: PropensityRaw,
+  features: PropensityTerm[],
+  trainIndices: Set<number>,
+): { X: number[][]; names: string[] } {
+  const X = raw.protocols.map(() => [1]);
+  const names = ['intercept'];
+  const train = [...trainIndices];
+  for (const feature of features) {
+    if (feature === 'age') {
+      const values = train.filter((i) => raw.age_missing[i] === 0).map((i) => raw.age_log1p[i]!);
+      const center = mean(values);
+      const scale = standardDeviation(values, center);
+      names.push('age_log1p_z', 'age_missing');
+      for (let i = 0; i < X.length; i++) {
+        X[i]!.push(raw.age_missing[i] === 1 ? 0 : (raw.age_log1p[i]! - center) / scale, raw.age_missing[i]!);
+      }
+    } else if (feature === 'size') {
+      const values = train.map((i) => raw.size_log10[i]!);
+      const center = mean(values);
+      const scale = standardDeviation(values, center);
+      names.push('size_log10_z');
+      for (let i = 0; i < X.length; i++) X[i]!.push((raw.size_log10[i]! - center) / scale);
+    } else if (feature === 'momentum') {
+      const values = train.filter((i) => raw.momentum_missing[i] === 0).map((i) => raw.momentum[i]!);
+      const center = mean(values);
+      const scale = standardDeviation(values, center);
+      names.push('momentum_z', 'momentum_missing');
+      for (let i = 0; i < X.length; i++) {
+        X[i]!.push(raw.momentum_missing[i] === 1 ? 0 : (raw.momentum[i]! - center) / scale, raw.momentum_missing[i]!);
+      }
+    } else if (feature === 'category') {
+      for (const category of raw.category_keys) {
+        names.push(`category:${category}`);
+        for (let i = 0; i < X.length; i++) {
+          const key = raw.categories[i] ?? NULL_CATEGORY_KEY;
+          X[i]!.push(key === category ? 1 : 0);
+        }
+      }
+    } else if (feature === 'chain') {
+      const values = train.map((i) => raw.chain_log1p[i]!);
+      const center = mean(values);
+      const scale = standardDeviation(values, center);
+      names.push('chain_log1p_z');
+      for (let i = 0; i < X.length; i++) X[i]!.push((raw.chain_log1p[i]! - center) / scale);
+    } else {
+      const values = train.map((i) => raw.noise[i]!);
+      const center = mean(values);
+      const scale = standardDeviation(values, center);
+      names.push('noise_z');
+      for (let i = 0; i < X.length; i++) X[i]!.push((raw.noise[i]! - center) / scale);
+    }
+  }
+  return { X, names };
+}
+
+function evaluatePropensity(
+  raw: PropensityRaw,
+  features: PropensityTerm[],
+  model: ModelConstants,
+  mode: 'cv' | 'walk',
+): { brier: number; auc: number; count: number } {
+  const predictions = new Array<number>(raw.protocols.length).fill(Number.NaN);
+  const testIndices: number[] = [];
+  if (mode === 'cv') {
+    for (let fold = 0; fold < model.propensity_cv_folds; fold++) {
+      const trainIndices = new Set<number>();
+      const foldTest: number[] = [];
+      for (let i = 0; i < raw.protocols.length; i++) {
+        if (raw.folds[i] === fold) foldTest.push(i);
+        else trainIndices.add(i);
+      }
+      if (trainIndices.size < 10 || foldTest.length < 2) continue;
+      const { X } = buildPropensityMatrix(raw, features, trainIndices);
+      const beta = fitRidgeLogistic(X, raw.labels, model.propensity_ridge_lambda);
+      for (const i of foldTest) {
+        let z = 0;
+        for (let j = 0; j < beta.length; j++) z += X[i]![j]! * beta[j]!;
+        predictions[i] = sigmoid(z);
+        testIndices.push(i);
+      }
+    }
+  } else {
+    const years = [...new Set(raw.year.filter((year): year is string => year !== null))].sort();
+    for (const testYear of years) {
+      if (testYear < '2023') continue;
+      const trainIndices = new Set<number>();
+      const foldTest: number[] = [];
+      for (let i = 0; i < raw.protocols.length; i++) {
+        const year = raw.year[i];
+        if (year === null) continue;
+        if (year < testYear) trainIndices.add(i);
+        else if (year === testYear) foldTest.push(i);
+      }
+      if (trainIndices.size < 10 || foldTest.length < 2) continue;
+      const { X } = buildPropensityMatrix(raw, features, trainIndices);
+      const beta = fitRidgeLogistic(X, raw.labels, model.propensity_ridge_lambda);
+      for (const i of foldTest) {
+        let z = 0;
+        for (let j = 0; j < beta.length; j++) z += X[i]![j]! * beta[j]!;
+        predictions[i] = sigmoid(z);
+        testIndices.push(i);
+      }
+    }
+  }
+  if (testIndices.length === 0) return { brier: 1, auc: 0.5, count: 0 };
+  const actual = testIndices.map((i) => raw.labels[i]!);
+  const predicted = testIndices.map((i) => predictions[i]!);
+  const brier = mean(actual.map((value, index) => (value - predicted[index]!) ** 2));
+  return { brier, auc: aucScore(actual, predicted), count: testIndices.length };
+}
+
+function propensityAnalysis(
+  snapshot: Snapshot,
+  model: ModelConstants,
+  momentum: MomentumStats,
+): { spec: PropensityModelSpec; bySlug: Map<string, { propensity: number; log_odds: number }> } {
+  const raw = buildPropensityRaw(snapshot, model, momentum);
+  const allIndices = new Set(raw.protocols.map((_, index) => index));
+  const baseCv = evaluatePropensity(raw, [], model, 'cv');
+  const baseWalk = evaluatePropensity(raw, [], model, 'walk');
+  const validation: PropensityValidationRow[] = [
+    {
+      term: 'base rate',
+      features: [],
+      selected: true,
+      survives: true,
+      cv_brier: roundTo(baseCv.brier, 6),
+      cv_auc: roundTo(baseCv.auc, 4),
+      walk_forward_brier: roundTo(baseWalk.brier, 6),
+      walk_forward_auc: roundTo(baseWalk.auc, 4),
+      delta_cv_brier: null,
+      delta_walk_forward_brier: null,
+      note: 'constant token-evidence base rate',
+    },
+  ];
+  let selected: PropensityTerm[] = [];
+  let currentCv = baseCv;
+  let currentWalk = baseWalk;
+  for (const term of ['age', 'size', 'momentum', 'category', 'chain', 'noise'] as PropensityTerm[]) {
+    const attempted = [...selected, term];
+    const cv = evaluatePropensity(raw, attempted, model, 'cv');
+    const walk = evaluatePropensity(raw, attempted, model, 'walk');
+    const deltaCv = cv.brier - currentCv.brier;
+    const deltaWalk = walk.brier - currentWalk.brier;
+    const survives =
+      deltaCv <= -model.propensity_survival_brier &&
+      deltaWalk <= -model.propensity_survival_brier &&
+      cv.auc >= currentCv.auc - 0.002 &&
+      walk.auc >= currentWalk.auc - 0.002;
+    if (survives) {
+      selected = attempted;
+      currentCv = cv;
+      currentWalk = walk;
+    }
+    validation.push({
+      term,
+      features: attempted,
+      selected: survives,
+      survives,
+      cv_brier: roundTo(cv.brier, 6),
+      cv_auc: roundTo(cv.auc, 4),
+      walk_forward_brier: roundTo(walk.brier, 6),
+      walk_forward_auc: roundTo(walk.auc, 4),
+      delta_cv_brier: roundTo(deltaCv, 6),
+      delta_walk_forward_brier: roundTo(deltaWalk, 6),
+      note: survives
+        ? 'retained: improves cross-sectional ranking out of sample in both validation schemes'
+        : 'rejected: does not improve Brier score enough in both validation schemes without hurting AUC',
+    });
+  }
+  const { X, names } = buildPropensityMatrix(raw, selected, allIndices);
+  const beta = fitRidgeLogistic(X, raw.labels, model.propensity_ridge_lambda);
+  const coefficients: Record<string, number> = {};
+  for (let i = 0; i < names.length; i++) coefficients[names[i]!] = roundTo(beta[i]!, 6);
+  const categoryEffects: PropensityModelSpec['category_effects'] = {};
+  for (const category of raw.category_keys) {
+    const indices = raw.protocols
+      .map((_, index) => index)
+      .filter((index) => (raw.categories[index] ?? NULL_CATEGORY_KEY) === category);
+    const positives = indices.reduce((sum, index) => sum + raw.labels[index]!, 0);
+    categoryEffects[category] = {
+      token_rate: roundTo(positives / Math.max(1, indices.length), 4),
+      logit_coefficient: coefficients[`category:${category}`] ?? 0,
+      effective_n: indices.length,
+    };
+  }
+  const bySlug = new Map<string, { propensity: number; log_odds: number }>();
+  for (let i = 0; i < raw.protocols.length; i++) {
+    let z = 0;
+    for (let j = 0; j < beta.length; j++) z += X[i]![j]! * beta[j]!;
+    bySlug.set(raw.protocols[i]!.slug, {
+      propensity: clamp(sigmoid(z), 0.005, 0.995),
+      log_odds: z,
+    });
+  }
+  const positives = raw.labels.reduce((sum, label) => sum + label, 0);
+  const spec: PropensityModelSpec = {
+    method:
+      'ridge-penalized logistic regression on snapshot cross-section with per-fold standardization and 10-fold cross-validation plus listed_at walk-forward cohorts',
+    label: 'token-evidence propensity (prioritization odds, not a launch probability)',
+    selected_features: selected,
+    ridge_lambda: model.propensity_ridge_lambda,
+    survival_brier_improvement: model.propensity_survival_brier,
+    cv_folds: model.propensity_cv_folds,
+    walk_forward: 'train on listed_at cohorts before the test year; test on 2023-2026 cohorts',
+    base_rate: roundTo(positives / Math.max(1, raw.labels.length), 4),
+    token_evidence_rows: positives,
+    input_rows: raw.labels.length,
+    validation,
+    coefficients,
+    category_effects: categoryEffects,
+    formula:
+      'propensity = sigmoid(intercept + selected feature terms); features are standardized on each training fold; category is ridge-shrunk one-hot',
+    note:
+      'the outcome is whether the snapshot already contains symbol, gecko_id or market cap evidence; it is a cross-sectional prioritization prior, not a promise or an exact launch-date probability',
+  };
+  return { spec, bySlug };
+}
+
+function buildValuationExtras(snapshot: Snapshot, model: ModelConstants, momentum: MomentumStats): Map<string, ValuationExtra> {
+  const result = new Map<string, ValuationExtra>();
+  for (const protocol of snapshot.protocols) {
+    const age = ageDays(snapshot.as_of, protocol.listed_at);
+    const evidence = momentumFor(protocol, momentum, model, false);
+    result.set(protocol.slug, {
+      age,
+      momentum: protocol.change_7d === null ? 0 : evidence.winsorized_pct / 100,
+      chain_log1p: Math.log1p(protocol.chains.length),
+      noise: slugNoise(protocol.slug),
+      year: protocol.listed_at === null ? null : protocol.listed_at.slice(0, 4),
+    });
+  }
+  return result;
+}
+
+function valuationFeature(
+  term: ValuationTerm,
+  seed: PeerSeed,
+  extras: Map<string, ValuationExtra>,
+  chainMean: number,
+  model: ModelConstants,
+): number {
+  const extra = extras.get(seed.slug);
+  if (extra === undefined) return 0;
+  if (term === 'momentum') return extra.momentum;
+  if (term === 'maturity') {
+    const position = extra.age === null ? 0.5 : clamp(extra.age / model.maturity_full_days, 0, 1);
+    return position - 0.5;
+  }
+  if (term === 'chain') return extra.chain_log1p - chainMean;
+  if (term === 'noise') return extra.noise - 0.5;
+  return 0;
+}
+
+function flatCurveFit(seeds: PeerSeed[]): CurveFit {
+  const offsets = seeds.map((seed) => seed.y - seed.x);
+  const offset = median(offsets);
+  const rows: FitRow[] = seeds.map((seed) => ({
+    ...seed,
+    weight: 1,
+    residual: seed.y - (seed.x + offset),
+  }));
+  const residuals = rows.map((row) => row.residual);
+  const center = median(residuals);
+  return {
+    intercept: offset,
+    slope: 1,
+    iterations: 0,
+    residual_center: center,
+    residual_scale: Math.max(0.05, 1.4826 * median(residuals.map((value) => Math.abs(value - center)))),
+    rows,
+  };
+}
+
+function evaluateValuation(
+  seeds: PeerSeed[],
+  terms: ValuationTerm[],
+  model: ModelConstants,
+  extras: Map<string, ValuationExtra>,
+  mode: 'cv' | 'walk',
+): ValuationMetrics {
+  const sizeTerm = terms.includes('size');
+  const categoryTerm = terms.includes('category');
+  const extraTerms = terms.filter((term): term is (typeof VALUATION_EXTRA_TERMS)[number] =>
+    (VALUATION_EXTRA_TERMS as readonly string[]).includes(term),
+  );
+  const actual: number[] = [];
+  const predicted: number[] = [];
+  const coveredFlags: number[] = [];
+  const widths: number[] = [];
+  const years = [...new Set(seeds.map((seed) => extras.get(seed.slug)?.year ?? null).filter((year): year is string => year !== null))].sort();
+  const foldSets: Array<{ train: number[]; test: number[] }> = [];
+  if (mode === 'cv') {
+    for (let fold = 0; fold < model.propensity_cv_folds; fold++) {
+      const train: number[] = [];
+      const test: number[] = [];
+      for (let i = 0; i < seeds.length; i++) {
+        if (foldFor(seeds[i]!.slug, model.propensity_cv_folds) === fold) test.push(i);
+        else train.push(i);
+      }
+      if (train.length >= 10 && test.length >= 2) foldSets.push({ train, test });
+    }
+  } else {
+    for (const testYear of years) {
+      if (testYear < '2023') continue;
+      const train: number[] = [];
+      const test: number[] = [];
+      for (let i = 0; i < seeds.length; i++) {
+        const year = extras.get(seeds[i]!.slug)?.year ?? null;
+        if (year === null) continue;
+        if (year < testYear) train.push(i);
+        else if (year === testYear) test.push(i);
+      }
+      if (train.length >= 10 && test.length >= 2) foldSets.push({ train, test });
+    }
+  }
+  for (const { train, test } of foldSets) {
+    const trainSeeds = train.map((index) => seeds[index]!);
+    const testSeeds = test.map((index) => seeds[index]!);
+    const fit = sizeTerm ? robustFit(trainSeeds, model, Math.min(model.robust_iterations, 18)) : flatCurveFit(trainSeeds);
+    const usableFit =
+      Number.isFinite(fit.intercept) && Number.isFinite(fit.slope) && Number.isFinite(fit.residual_scale)
+        ? fit
+        : flatCurveFit(trainSeeds);
+    const stats = categoryTerm ? categoryStats(usableFit) : null;
+    const chainMean = mean(trainSeeds.map((seed) => extras.get(seed.slug)?.chain_log1p ?? 0));
+    const basePrediction = (seed: PeerSeed): number => {
+      const curve = sizeTerm ? usableFit.intercept + usableFit.slope * seed.x : seed.x + usableFit.intercept;
+      const offset = stats === null ? 0 : categoryOffsetFor(seed.category, stats, model).offset_log10;
+      return curve + offset;
+    };
+    let beta: number[] = [];
+    if (extraTerms.length > 0) {
+      const trainX = trainSeeds.map((seed) => extraTerms.map((term) => valuationFeature(term, seed, extras, chainMean, model)));
+      const trainResiduals = trainSeeds.map((seed, index) => seed.y - basePrediction(seed));
+      beta = fitRidgeLinear(trainX, trainResiduals, model.valuation_ridge_lambda);
+    }
+    const predict = (seed: PeerSeed): number => {
+      let value = basePrediction(seed);
+      for (let j = 0; j < extraTerms.length; j++) {
+        value += beta[j]! * valuationFeature(extraTerms[j]!, seed, extras, chainMean, model);
+      }
+      return value;
+    };
+    const trainResiduals = trainSeeds.map((seed) => seed.y - predict(seed));
+    const low = quantile([...trainResiduals].sort((a, b) => a - b), 0.1);
+    const high = quantile([...trainResiduals].sort((a, b) => a - b), 0.9);
+    for (const seed of testSeeds) {
+      const prediction = predict(seed);
+      const residual = seed.y - prediction;
+      actual.push(seed.y);
+      predicted.push(prediction);
+      coveredFlags.push(residual >= low && residual <= high ? 1 : 0);
+      widths.push(high - low);
+    }
+  }
+  if (actual.length === 0) {
+    return { rmse: 1, median_miss: 10, coverage: 0, median_width: 0, count: 0, covered: 0 };
+  }
+  const errors = actual.map((value, index) => value - predicted[index]!);
+  return {
+    rmse: Math.sqrt(mean(errors.map((error) => error ** 2))),
+    median_miss: median(errors.map((error) => 10 ** Math.abs(error))),
+    coverage: mean(coveredFlags),
+    median_width: median([...widths].sort((a, b) => a - b)),
+    count: actual.length,
+    covered: coveredFlags.reduce((sum, value) => sum + value, 0),
+  };
+}
+
+function valuationValidationAnalysis(
+  seeds: PeerSeed[],
+  model: ModelConstants,
+  extras: Map<string, ValuationExtra>,
+): ValuationValidationSpec {
+  const flatCv = evaluateValuation(seeds, [], model, extras, 'cv');
+  const flatWalk = evaluateValuation(seeds, [], model, extras, 'walk');
+  const sizeCv = evaluateValuation(seeds, ['size'], model, extras, 'cv');
+  const sizeWalk = evaluateValuation(seeds, ['size'], model, extras, 'walk');
+  const sizeSurvives =
+    sizeCv.rmse - flatCv.rmse <= -model.valuation_survival_rmse &&
+    sizeWalk.rmse - flatWalk.rmse <= -model.valuation_survival_rmse;
+  const terms: ValuationValidationRow[] = [
+    {
+      term: 'flat TVL multiple',
+      features: [],
+      selected: false,
+      survives: false,
+      cv_rmse_log10: roundTo(flatCv.rmse, 4),
+      cv_median_miss_multiple: roundTo(flatCv.median_miss, 3),
+      walk_forward_rmse_log10: roundTo(flatWalk.rmse, 4),
+      walk_forward_median_miss_multiple: roundTo(flatWalk.median_miss, 3),
+      delta_cv_rmse_log10: null,
+      delta_walk_forward_rmse_log10: null,
+      note: 'baseline: one median mcap/TVL multiple for every peer',
+    },
+    {
+      term: 'robust size curve',
+      features: ['size'],
+      selected: sizeSurvives,
+      survives: sizeSurvives,
+      cv_rmse_log10: roundTo(sizeCv.rmse, 4),
+      cv_median_miss_multiple: roundTo(sizeCv.median_miss, 3),
+      walk_forward_rmse_log10: roundTo(sizeWalk.rmse, 4),
+      walk_forward_median_miss_multiple: roundTo(sizeWalk.median_miss, 3),
+      delta_cv_rmse_log10: roundTo(sizeCv.rmse - flatCv.rmse, 4),
+      delta_walk_forward_rmse_log10: roundTo(sizeWalk.rmse - flatWalk.rmse, 4),
+      note: sizeSurvives
+        ? 'retained: robust log-log peer curve beats the flat multiple out of sample'
+        : 'rejected: no meaningful out-of-sample improvement over the flat multiple',
+    },
+  ];
+  let selected: ValuationTerm[] = sizeSurvives ? ['size'] : [];
+  let currentCv = sizeSurvives ? sizeCv : flatCv;
+  let currentWalk = sizeSurvives ? sizeWalk : flatWalk;
+  for (const term of ['category', 'momentum', 'maturity', 'chain', 'noise'] as ValuationTerm[]) {
+    const attempted = [...selected, term];
+    const cv = evaluateValuation(seeds, attempted, model, extras, 'cv');
+    const walk = evaluateValuation(seeds, attempted, model, extras, 'walk');
+    const deltaCv = cv.rmse - currentCv.rmse;
+    const deltaWalk = walk.rmse - currentWalk.rmse;
+    const survives =
+      deltaCv <= -model.valuation_survival_rmse &&
+      deltaWalk <= -model.valuation_survival_rmse;
+    if (survives) {
+      selected = attempted;
+      currentCv = cv;
+      currentWalk = walk;
+    }
+    terms.push({
+      term: term === 'category' ? 'category offsets' : term,
+      features: attempted,
+      selected: survives,
+      survives,
+      cv_rmse_log10: roundTo(cv.rmse, 4),
+      cv_median_miss_multiple: roundTo(cv.median_miss, 3),
+      walk_forward_rmse_log10: roundTo(walk.rmse, 4),
+      walk_forward_median_miss_multiple: roundTo(walk.median_miss, 3),
+      delta_cv_rmse_log10: roundTo(deltaCv, 4),
+      delta_walk_forward_rmse_log10: roundTo(deltaWalk, 4),
+      note: survives
+        ? 'retained: improves log10 holdout error in both validation schemes by at least the 0.002 gate'
+        : 'rejected: fails the 0.002 log10 RMSE improvement gate in at least one validation scheme',
+    });
+  }
+  return {
+    method:
+      'forward feature validation with 10-fold cross-validation and listed_at walk-forward cohorts; each fold refits the robust size curve, category offsets and any extra terms',
+    selected_terms: selected,
+    ridge_lambda: model.valuation_ridge_lambda,
+    survival_rmse_improvement: model.valuation_survival_rmse,
+    cv_folds: model.propensity_cv_folds,
+    walk_forward: 'train on peers listed before the test year; test on 2023-2026 cohorts',
+    terms,
+    range_honesty: {
+      nominal_coverage: 0.8,
+      cv_coverage: roundTo(currentCv.coverage, 4),
+      cv_holdout_predictions: currentCv.count,
+      cv_median_interval_width_log10: roundTo(currentCv.median_width, 4),
+      walk_forward_coverage: roundTo(currentWalk.coverage, 4),
+      walk_forward_holdout_predictions: currentWalk.count,
+      walk_forward_median_interval_width_log10: roundTo(currentWalk.median_width, 4),
+      note:
+        'empirical p10-p90 training-residual interval applied to holdout peers; nominal 80% coverage is a diagnostic, not a calibrated guarantee',
+    },
+    note:
+      'only terms that improve both validation schemes are applied to conditional launch value; momentum, maturity, chain and noise are shown for context when rejected',
+  };
+}
+
+interface FullValuationModel {
+  fit: CurveFit;
+  stats: Map<string | null, CategoryStat> | null;
+  selected_terms: ValuationTerm[];
+  extra_terms: Array<(typeof VALUATION_EXTRA_TERMS)[number]>;
+  extra_beta: number[];
+  chain_mean: number;
+  extras: Map<string, ValuationExtra>;
+  valueFor: (protocol: SnapshotProtocol, age: number | null) => ConditionalValue;
+}
+
+function buildValuationModel(
+  snapshot: Snapshot,
+  seeds: PeerSeed[],
+  model: ModelConstants,
+  validation: ValuationValidationSpec,
+  momentum: MomentumStats,
+): FullValuationModel {
+  const fit = robustFit(seeds, model, model.robust_iterations);
+  const stats = validation.selected_terms.includes('category') ? categoryStats(fit) : null;
+  const extras = buildValuationExtras(snapshot, model, momentum);
+  const chainMean = mean(seeds.map((seed) => extras.get(seed.slug)?.chain_log1p ?? 0));
+  const extraTerms = validation.selected_terms.filter((term): term is (typeof VALUATION_EXTRA_TERMS)[number] =>
+    (VALUATION_EXTRA_TERMS as readonly string[]).includes(term),
+  );
+  const basePrediction = (seed: PeerSeed): number => {
+    const curve = fit.intercept + fit.slope * seed.x;
+    const offset = stats === null ? 0 : categoryOffsetFor(seed.category, stats, model).offset_log10;
+    return curve + offset;
+  };
+  let extraBeta: number[] = [];
+  if (extraTerms.length > 0) {
+    const X = seeds.map((seed) => extraTerms.map((term) => valuationFeature(term, seed, extras, chainMean, model)));
+    const residuals = seeds.map((seed) => seed.y - basePrediction(seed));
+    extraBeta = fitRidgeLinear(X, residuals, model.valuation_ridge_lambda);
+  }
+  const valueFor = (protocol: SnapshotProtocol, age: number | null): ConditionalValue => {
+    const x = Math.log10(Math.max(1, protocol.tvl_usd));
+    const offset = stats === null
+      ? { category: protocol.category, offset_log10: 0, factor: 1, effective_n: 0, evidence: [] }
+      : categoryOffsetFor(protocol.category, stats, model);
+    const baseLog10 = fit.intercept + fit.slope * x + offset.offset_log10;
+    const extra = extras.get(protocol.slug);
+    let extraLog10 = 0;
+    for (let i = 0; i < extraTerms.length; i++) {
+      const term = extraTerms[i]!;
+      const feature = extra === undefined ? 0 : valuationFeature(term, {
+        slug: protocol.slug,
+        category: protocol.category,
+        tvl_usd: protocol.tvl_usd,
+        mcap_usd: 0,
+        ratio: 0,
+        x,
+        y: 0,
+      }, extras, chainMean, model);
+      extraLog10 += extraBeta[i]! * feature;
+    }
+    const momentumEvidence = momentumFor(protocol, momentum, model, extraTerms.includes('momentum'));
+    const maturityEvidence = maturityFor(age, model, extraTerms.includes('maturity'));
+    if (extraTerms.includes('momentum') && extra !== undefined) {
+      const index = extraTerms.indexOf('momentum');
+      momentumEvidence.multiplier = roundTo(10 ** (extraBeta[index]! * extra.momentum), 6);
+    }
+    if (extraTerms.includes('maturity') && extra !== undefined) {
+      const index = extraTerms.indexOf('maturity');
+      const feature = extra.age === null ? 0 : clamp(extra.age / model.maturity_full_days, 0, 1) - 0.5;
+      maturityEvidence.multiplier = roundTo(10 ** (extraBeta[index]! * feature), 6);
+    }
+    const value = clamp(10 ** (baseLog10 + extraLog10), 1, 100_000_000_000_000);
+    return {
+      value,
+      base_value: clamp(10 ** baseLog10, 1, 100_000_000_000_000),
+      log10_prediction: baseLog10 + extraLog10,
+      offset,
+      momentum: momentumEvidence,
+      maturity: maturityEvidence,
+      extra_log10: extraLog10,
+      applied_terms: validation.selected_terms,
+    };
+  };
+  return {
+    fit,
+    stats,
+    selected_terms: validation.selected_terms,
+    extra_terms: extraTerms,
+    extra_beta: extraBeta,
+    chain_mean: chainMean,
+    extras,
+    valueFor,
+  };
+}
+
+const FARM_GAS_TABLE: Record<string, number> = {
+  solana: 0.05,
+  base: 0.15,
+  arbitrum: 0.2,
+  optimism: 0.2,
+  polygon: 0.15,
+  unichain: 0.2,
+  plasma: 0.2,
+  monad: 0.2,
+  berachain: 0.3,
+  sonic: 0.3,
+  katana: 0.3,
+  avalanche: 0.4,
+  mantle: 0.3,
+  scroll: 0.5,
+  linea: 0.5,
+  ethereum: 8,
+  default: 1,
+};
+
+function cheapestChain(chains: string[]): { chain: string | null; gas: number } {
+  let best: { chain: string | null; gas: number } = { chain: null, gas: FARM_GAS_TABLE.default! };
+  for (const chain of chains) {
+    const gas = FARM_GAS_TABLE[chain.toLowerCase()];
+    if (gas !== undefined && gas < best.gas) best = { chain, gas };
+  }
+  return best;
+}
+
+function farmEconomicsFor(protocol: SnapshotProtocol, impliedValue: number, model: ModelConstants): FarmEconomics {
+  const deposit = Math.max(1, Math.min(model.farm_deposit_cap_usd, protocol.tvl_usd * model.farm_tvl_fraction));
+  const depositShareOfTokenValue = clamp(deposit / Math.max(1, impliedValue), 0, 1);
+  const gross = impliedValue * model.farm_drop_share * depositShareOfTokenValue;
+  const cheapest = cheapestChain(protocol.chains);
+  const fees = cheapest.gas * model.farm_action_count;
+  const carry = deposit * model.farm_carry_rate * (model.farm_horizon_weeks / 52);
+  const netAfterCarry = gross - fees - carry;
+  const handsOnHours = 1 + 0.25 * model.farm_horizon_weeks;
+  const netPerHour = netAfterCarry / handsOnHours;
+  const verdict: FarmEconomics['verdict'] =
+    netAfterCarry > 0 && netPerHour >= model.farm_hourly_threshold
+      ? 'FARM NOW'
+      : netAfterCarry > 0 && netPerHour >= model.farm_hourly_threshold / 2
+        ? 'MARGINAL'
+        : 'SKIP';
+  return {
+    version: 'farm-economics-1',
+    token_value_basis: 'risk-adjusted-token-claim-value',
+    token_value_usd: Math.round(impliedValue),
+    deposit_cap_usd: model.farm_deposit_cap_usd,
+    deposit_usd: Math.round(deposit),
+    deposit_fraction_of_tvl: roundTo(deposit / Math.max(1, protocol.tvl_usd), 8),
+    deposit_share_of_token_value: roundTo(depositShareOfTokenValue, 8),
+    tvl_fraction_cap: model.farm_tvl_fraction,
+    drop_share: model.farm_drop_share,
+    horizon_weeks: model.farm_horizon_weeks,
+    cheapest_chain: cheapest.chain,
+    gas_per_action_usd: roundTo(cheapest.gas, 4),
+    action_count: model.farm_action_count,
+    fees_usd: roundTo(fees, 2),
+    gross_drop_usd: roundTo(gross, 2),
+    net_of_fees_usd: roundTo(gross - fees, 2),
+    carry_rate: model.farm_carry_rate,
+    carry_usd: roundTo(carry, 2),
+    net_after_carry_usd: roundTo(netAfterCarry, 2),
+    hands_on_hours: roundTo(handsOnHours, 2),
+    net_per_hour_usd: roundTo(netPerHour, 2),
+    verdict,
+    formula:
+      'gross_drop_usd = implied_value_usd * drop_share * min(1, deposit_usd / implied_value_usd); net_after_carry = gross - fees - carry',
+    note:
+      'transparent scenario, not a forecast: deposit is capped at $10k and 0.02% of TVL; the 7.5% drop share is distributed pro-rata to the deposit share of token value; gas uses the cheapest chain listed',
+  };
 }
 
 function mulberry32(seed: number): () => number {
@@ -861,15 +1882,11 @@ function mulberry32(seed: number): () => number {
 interface Candidate {
   protocol: SnapshotProtocol;
   age: number | null;
-  momentum: MomentumEvidence;
-  maturity: MaturityEvidence;
-  offset: CategoryOffset;
-  base_value_usd: number;
+  conditional: ConditionalValue;
+  propensity: number;
+  log_odds: number;
   implied_value: number;
-  launch_score: number;
-  launch_band: 'elevated' | 'moderate' | 'speculative';
-  launch_timing: string;
-  launch_drivers: string[];
+  farm: FarmEconomics;
 }
 
 interface UncertaintyResult {
@@ -882,8 +1899,9 @@ interface UncertaintyResult {
 function bootstrapUncertainty(
   candidates: Candidate[],
   seeds: PeerSeed[],
-  baseFit: CurveFit,
   model: ModelConstants,
+  valuation: FullValuationModel,
+  propensityBySlug: Map<string, { propensity: number; log_odds: number }>,
 ): Map<string, UncertaintyResult> {
   const values = new Map<string, number[]>();
   const ranks = new Map<string, number[]>();
@@ -902,18 +1920,51 @@ function bootstrapUncertainty(
       const usableFit =
         Number.isFinite(fit.intercept) && Number.isFinite(fit.slope) && Number.isFinite(fit.residual_scale)
           ? fit
-          : baseFit;
+          : valuation.fit;
       const stats = categoryStats(usableFit);
+      const sampleChainMean = mean(sample.map((seed) => valuation.extras.get(seed.slug)?.chain_log1p ?? 0));
+      const basePrediction = (seed: PeerSeed): number => {
+        const curve = usableFit.intercept + usableFit.slope * seed.x;
+        const offset = valuation.selected_terms.includes('category') ? categoryOffsetFor(seed.category, stats, model).offset_log10 : 0;
+        return curve + offset;
+      };
+      let extraBeta: number[] = [];
+      if (valuation.extra_terms.length > 0) {
+        const X = sample.map((seed) => valuation.extra_terms.map((term) => valuationFeature(term, seed, valuation.extras, sampleChainMean, model)));
+        const residuals = sample.map((seed) => seed.y - basePrediction(seed));
+        extraBeta = fitRidgeLinear(X, residuals, model.valuation_ridge_lambda);
+      }
       const offsetCache = new Map<string | null, CategoryOffset>();
       const scored = candidates.map((candidate) => {
-        const category = candidate.protocol.category;
-        let offset = offsetCache.get(category);
-        if (offset === undefined) {
-          offset = categoryOffsetFor(category, stats, model);
-          offsetCache.set(category, offset);
+        const protocol = candidate.protocol;
+        const x = Math.log10(Math.max(1, protocol.tvl_usd));
+        let offsetLog10 = 0;
+        if (valuation.selected_terms.includes('category')) {
+          let offset = offsetCache.get(protocol.category);
+          if (offset === undefined) {
+            offset = categoryOffsetFor(protocol.category, stats, model);
+            offsetCache.set(protocol.category, offset);
+          }
+          offsetLog10 = offset.offset_log10;
         }
-        const value = sizeCurveValue(candidate.protocol, usableFit, offset.offset_log10, candidate.momentum.multiplier, candidate.maturity.multiplier);
-        return { slug: candidate.protocol.slug, value };
+        const baseLog = usableFit.intercept + usableFit.slope * x + offsetLog10;
+        let extraLog10 = 0;
+        for (let j = 0; j < valuation.extra_terms.length; j++) {
+          const term = valuation.extra_terms[j]!;
+          const feature = valuationFeature(term, {
+            slug: protocol.slug,
+            category: protocol.category,
+            tvl_usd: protocol.tvl_usd,
+            mcap_usd: 0,
+            ratio: 0,
+            x,
+            y: 0,
+          }, valuation.extras, sampleChainMean, model);
+          extraLog10 += extraBeta[j]! * feature;
+        }
+        const propensity = propensityBySlug.get(protocol.slug)?.propensity ?? 1;
+        const value = clamp(10 ** (baseLog + extraLog10) * propensity, 1, 100_000_000_000_000);
+        return { slug: protocol.slug, value };
       });
       scored.sort((a, b) => (b.value !== a.value ? b.value - a.value : a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
       for (let i = 0; i < scored.length; i++) {
@@ -946,94 +1997,6 @@ function bootstrapUncertainty(
     result.set(slug, { value_low: valueLow, value_high: valueHigh, rank_low: rankLow, rank_high: rankHigh });
   }
   return result;
-}
-
-function categoryLaunchScore(category: string | null): number {
-  if (category === null) return 0.5;
-  const table: Record<string, number> = {
-    Dexs: 0.9,
-    Chain: 0.88,
-    Lending: 0.85,
-    'Risk Curators': 0.84,
-    'Onchain Capital Allocator': 0.82,
-    CDP: 0.8,
-    Yield: 0.8,
-    'Yield Aggregator': 0.8,
-    RWA: 0.76,
-    Derivatives: 0.75,
-    'Basis Trading': 0.72,
-    'Collateral Markets': 0.72,
-    'Prediction Market': 0.7,
-    Restaking: 0.7,
-    'Staking Pool': 0.68,
-    'Liquidity Manager': 0.66,
-    'Leveraged Farming': 0.66,
-    CeDeFi: 0.66,
-    Payments: 0.64,
-    'CDP Manager': 0.64,
-    'Decentralized BTC': 0.62,
-    'Anchor BTC': 0.62,
-    Indexes: 0.62,
-    'Governance Incentives': 0.6,
-    Insurance: 0.6,
-    'Interest Rate Derivatives': 0.6,
-    'OTC Marketplace': 0.6,
-    'Dual-Token Stablecoin': 0.58,
-    Farm: 0.58,
-    'Stablecoin Wrapper': 0.55,
-    'Crypto Card Issuer': 0.54,
-    'Uncollateralized Lending': 0.7,
-  };
-  if (table[category] !== undefined) return table[category]!;
-  const lower = category.toLowerCase();
-  if (lower.includes('lend') || lower.includes('credit')) return 0.72;
-  if (lower.includes('dex') || lower.includes('exchange')) return 0.72;
-  if (lower.includes('yield') || lower.includes('farm')) return 0.68;
-  if (lower.includes('stak') || lower.includes('restak')) return 0.64;
-  if (lower.includes('stable')) return 0.56;
-  if (lower.includes('derivative') || lower.includes('option') || lower.includes('synthetic')) return 0.62;
-  return 0.5;
-}
-
-function ageLaunchScore(age: number | null): number {
-  if (age === null) return 0.5;
-  if (age < 90) return 0.35;
-  if (age < 365) return 0.55 + ((age - 90) / 275) * 0.2;
-  if (age < 1095) return 0.75 + ((age - 365) / 730) * 0.2;
-  if (age < 1825) return 0.95 - ((age - 1095) / 730) * 0.15;
-  return 0.72;
-}
-
-function launchSignal(
-  candidate: Candidate,
-  sizePercentile: number,
-  momentumPercentile: number,
-  momentumStatsValue: MomentumStats,
-): { score: number; band: 'elevated' | 'moderate' | 'speculative'; timing: string; drivers: string[] } {
-  const p = candidate.protocol;
-  const ageScore = ageLaunchScore(candidate.age);
-  const categoryScore = categoryLaunchScore(p.category);
-  const score = Math.round(
-    100 * (0.34 * sizePercentile + 0.24 * momentumPercentile + 0.2 * ageScore + 0.22 * categoryScore),
-  );
-  const band = score >= 72 ? 'elevated' : score >= 52 ? 'moderate' : 'speculative';
-  const timing =
-    score >= 72
-      ? 'watch next 6-12 months (heuristic)'
-      : score >= 52
-        ? 'watch next 12-24 months (heuristic)'
-        : 'longer-horizon watch (heuristic)';
-  const drivers = [
-    `TVL ${compactUsd(p.tvl_usd)} sits at the ${Math.round(sizePercentile * 100)}th percentile of the ranked board`,
-    p.change_7d === null
-      ? 'No 7-day TVL change is recorded, so momentum is treated as neutral'
-      : `7-day TVL change ${roundTo(p.change_7d, 2)}% versus a snapshot median of ${roundTo(momentumStatsValue.median_change_7d, 2)}%`,
-    candidate.age === null
-      ? 'listed_at is missing, so the age factor is neutral'
-      : `${candidate.age} days since listing with no token evidence in the snapshot`,
-    `Category ${p.category ?? 'unknown'} scores ${Math.round(categoryScore * 100)}/100 for launch-readiness`,
-  ];
-  return { score, band, timing, drivers };
 }
 
 function capitalRange(tvl: number): string {
@@ -1127,10 +2090,10 @@ function clipStep(text: string): string {
   return result;
 }
 
-export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
+export function farmSteps(p: SnapshotProtocol, age: number | null, depositUsd?: number): FarmStep[] {
   const name = displayName(p.name);
   const chain = chainLabel(p.chains);
-  const capital = capitalRange(p.tvl_usd);
+  const capital = depositUsd === undefined ? capitalRange(p.tvl_usd) : `$${Math.round(depositUsd).toLocaleString('en-US')}`;
   const gas = gasRange(p.chains);
   const hold = holdDays(age);
   const action = categoryAction(p.category, name, chain, capital, gas);
@@ -1141,7 +2104,7 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
       time: '10-15 minutes',
     },
     {
-      text: `Size the position at ${capital} and never exceed 5% of a $10,000 farm bankroll; keep a 20% stable reserve for gas and exits. Capital at risk: ${capital}; time: 5-10 minutes.`,
+      text: `Size the position at ${capital}; do not add leverage, and keep at least 20% of the farm bankroll in stable reserve for gas and exits. Capital at risk: ${capital}; time: 5-10 minutes.`,
       cost: capital,
       time: '5-10 minutes',
     },
@@ -1162,7 +2125,7 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
       time: '10-15 minutes',
     },
     {
-      text: `Exit in one transaction, revoke token approvals on a block explorer, and log wallet, dates, amounts and transaction hashes. Cost: ${gas} for exit and revocations; time: 20-30 minutes.`,
+      text: `Exit in one transaction, revoke token approvals on a block explorer, and log wallet, dates, amounts and transaction hashes; exit early if TVL falls 30% in a week or rewards terms change. Cost: ${gas} for exit and revocations; time: 20-30 minutes.`,
       cost: gas,
       time: '20-30 minutes',
     },
@@ -1188,21 +2151,6 @@ export function liveRows(snapshot: Snapshot): LiveRow[] {
       mcap_usd: p.mcap_usd,
       change_7d: p.change_7d,
     }));
-}
-
-function percentileBy<T>(items: T[], key: (item: T) => number): Map<T, number> {
-  const sorted = [...items].sort((a, b) => {
-    const ka = key(a);
-    const kb = key(b);
-    return ka !== kb ? ka - kb : 0;
-  });
-  const result = new Map<T, number>();
-  if (sorted.length <= 1) {
-    for (const item of sorted) result.set(item, 1);
-    return result;
-  }
-  for (let i = 0; i < sorted.length; i++) result.set(sorted[i]!, i / (sorted.length - 1));
-  return result;
 }
 
 function auditFor(classified: ClassifiedProtocol[], rankedCount: number, watchlistSize: number): RadarAudit {
@@ -1272,13 +2220,25 @@ function modelSpec(
   momentum: MomentumStats,
   model: ModelConstants,
   peers: number,
+  propensity: PropensityModelSpec,
+  valuationValidation: ValuationValidationSpec,
 ): ModelSpec {
   return {
     version: MODEL_VERSION,
     target:
-      'implied_value_usd is a conditional launch valuation: what the protocol token would be worth if launched with its current TVL, not a probability-weighted expected value',
+      'implied_value_usd is a risk-adjusted token-claim value: conditional launch value multiplied by empirical token-evidence propensity, not a probability-weighted promise or exact launch-date forecast',
     formula:
-      'implied_value_usd = 10^(intercept + slope*log10(tvl_usd) + category_offset_log10) * momentum_multiplier * maturity_multiplier',
+      'implied_value_usd = conditional_launch_value_usd * token_evidence_propensity; conditional value uses only validation-surviving peer terms',
+    semantics: {
+      conditional_launch_value:
+        'value if a token launched with the protocol current TVL, estimated from the robust peer size curve plus validation-surviving category offsets',
+      token_evidence_propensity:
+        'ridge-logistic cross-sectional odds that a snapshot row already has token evidence; a prioritization prior, not a launch guarantee',
+      implied_value:
+        'conditional launch value discounted by token-evidence propensity; used only to rank pre-token watchlist protocols',
+      launch_probability:
+        'not estimated; the propensity is not an exact probability and the conditional value is not a forecast of a specific launch',
+    },
     fit: {
       method:
         'weighted least squares of log10(mcap_usd) on log10(tvl_usd), iteratively reweighted with a Huber loss whose scale is 1.4826 times the median absolute residual',
@@ -1291,42 +2251,63 @@ function modelSpec(
     },
     category_offset: {
       method:
-        'per-category mean peer residual, blended with economically adjacent categories and shrunk toward zero by effective sample size; clamped to +/-0.6 log10',
+        'per-category mean peer residual, blended with economically adjacent categories and shrunk toward zero by effective sample size; clamped to +/-0.6 log10; applied only when validation retains it',
       shrinkage_k: model.category_shrink_k,
       clamp_log10: model.category_clamp_log10,
       adjacency: CATEGORY_ADJACENCY,
     },
     momentum: {
-      method: '7-day TVL change minus the snapshot median, winsorized then applied with a modest weight',
+      method: '7-day TVL change minus the snapshot median, winsorized; candidate valuation term only if it survives validation',
       median_change_7d: roundTo(momentum.median_change_7d, 4),
       winsorize_low_pct: roundTo(momentum.low_relative_pct, 4),
       winsorize_high_pct: roundTo(momentum.high_relative_pct, 4),
       weight: model.momentum_weight,
-      formula: 'momentum_multiplier = 1 + weight * (winsorized_relative_pct / 100)',
+      formula: 'legacy heuristic multiplier = 1 + weight * (winsorized_relative_pct / 100)',
     },
     maturity: {
-      method: 'modest seasoning curve on days since listed_at; missing dates use the midpoint',
+      method: 'days since listed_at with missing dates neutral; candidate valuation term only if it survives validation',
       low: model.maturity_low,
       high: model.maturity_high,
       full_days: model.maturity_full_days,
-      formula: 'maturity_multiplier = low + (high - low) * clamp(age_days / full_days, 0, 1)',
+      formula: 'legacy heuristic multiplier = low + (high - low) * clamp(age_days / full_days, 0, 1)',
     },
     uncertainty: {
       method:
-        'deterministic bootstrap: resample the traded peers with replacement, refit the robust size curve and category offsets, and recompute each candidate value and rank',
+        'deterministic bootstrap: resample the traded peers with replacement, refit the robust size curve, category offsets and any surviving extra terms, multiply by each row token-evidence propensity, then recompute value and rank',
       resamples: model.bootstrap_resamples,
       seed: model.bootstrap_seed,
       confidence: 'p10-p90 interval',
     },
-    launch_signal: {
+    propensity,
+    valuation_validation: valuationValidation,
+    farm_economics: {
       method:
-        'separate prioritization heuristic from size, winsorized momentum, age and category; it never multiplies implied_value_usd',
-      weights: { size: 0.34, momentum: 0.24, age: 0.2, category: 0.22 },
-      note: 'the score is an attention and timing aid, not a launch probability and not a promise of any token or airdrop',
+        'transparent 12-week planning scenario using the risk-adjusted token-claim value, capped deposit, static cheapest-chain gas and hands-on time',
+      assumptions: {
+        deposit_cap_usd: model.farm_deposit_cap_usd,
+        max_fraction_of_tvl: model.farm_tvl_fraction,
+        hypothetical_drop_share: model.farm_drop_share,
+        horizon_weeks: model.farm_horizon_weeks,
+        carry_rate: model.farm_carry_rate,
+        hourly_threshold_usd: model.farm_hourly_threshold,
+        action_count: model.farm_action_count,
+        gas_table: FARM_GAS_TABLE,
+      },
+      formulas: {
+        deposit: 'deposit_usd = max(1, min($10,000, TVL * 0.0002))',
+        gross_drop: 'gross_drop_usd = implied_value_usd * drop_share * min(1, deposit_usd / implied_value_usd)',
+        fees: 'fees_usd = cheapest_chain_gas_per_action_usd * action_count',
+        carry: 'carry_usd = deposit_usd * carry_rate * horizon_weeks / 52',
+        net_after_carry: 'net_after_carry_usd = gross_drop_usd - fees_usd - carry_usd',
+        net_per_hour: 'net_per_hour_usd = net_after_carry_usd / (1 + 0.25 * horizon_weeks)',
+        verdict: 'FARM NOW if net_after_carry_usd > 0 and net_per_hour_usd >= $25; MARGINAL at >= $12.50/hour; otherwise SKIP',
+      },
+      note:
+        'the drop share and gas are assumptions for planning, not predictions; the token claim itself is not promised',
     },
     farm_steps: {
       method:
-        'category-, chain- and size-aware plan with numeric capital-at-risk and time estimates plus verification and risk controls',
+        'category-, chain- and size-aware plan with numeric capital-at-risk and time estimates plus verification, weekly onchain activity, sizing and exit controls',
       count: 7,
       note: 'no plan promises an airdrop; every plan starts with official-channel verification and ends with an exit and approval-revocation step',
     },
@@ -1343,60 +2324,38 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
   const fit = robustFit(seeds, model, model.robust_iterations);
   const stats = categoryStats(fit);
   const momentum = momentumStats(snapshot.protocols, model);
-  const offsetCache = new Map<string | null, CategoryOffset>();
-  const offsetFor = (category: string | null): CategoryOffset => {
-    let offset = offsetCache.get(category);
-    if (offset === undefined) {
-      offset = categoryOffsetFor(category, stats, model);
-      offsetCache.set(category, offset);
-    }
-    return offset;
-  };
+  const { spec: propensitySpec, bySlug: propensityBySlug } = propensityAnalysis(snapshot, model, momentum);
+  const valuationExtras = buildValuationExtras(snapshot, model, momentum);
+  const valuationValidation = valuationValidationAnalysis(seeds, model, valuationExtras);
+  const valuation = buildValuationModel(snapshot, seeds, model, valuationValidation, momentum);
 
-  const provisional: Candidate[] = rankedProtocols.map((protocol) => {
+  const candidates: Candidate[] = rankedProtocols.map((protocol) => {
     const age = ageDays(snapshot.as_of, protocol.listed_at);
-    const momentumEvidence = momentumFor(protocol, momentum, model);
-    const maturityEvidence = maturityFor(age, model);
-    const offset = offsetFor(protocol.category);
-    const base = sizeCurveValue(protocol, fit, offset.offset_log10, 1, 1);
-    const implied = Math.max(1, Math.round(sizeCurveValue(protocol, fit, offset.offset_log10, momentumEvidence.multiplier, maturityEvidence.multiplier)));
+    const conditional = valuation.valueFor(protocol, age);
+    const token = propensityBySlug.get(protocol.slug) ?? { propensity: propensitySpec.base_rate, log_odds: 0 };
+    const implied = Math.max(1, Math.round(conditional.value * token.propensity));
     return {
       protocol,
       age,
-      momentum: momentumEvidence,
-      maturity: maturityEvidence,
-      offset,
-      base_value_usd: Math.round(base),
+      conditional,
+      propensity: token.propensity,
+      log_odds: token.log_odds,
       implied_value: implied,
-      launch_score: 0,
-      launch_band: 'speculative',
-      launch_timing: 'longer-horizon watch (heuristic)',
-      launch_drivers: [],
+      farm: farmEconomicsFor(protocol, implied, model),
     };
   });
 
-  const sizePercentiles = percentileBy(provisional, (candidate) => Math.log10(Math.max(1, candidate.protocol.tvl_usd)));
-  const momentumPercentiles = percentileBy(provisional, (candidate) => candidate.momentum.winsorized_pct);
-  for (const candidate of provisional) {
-    const sizePercentile = sizePercentiles.get(candidate) ?? 0.5;
-    const momentumPercentile = momentumPercentiles.get(candidate) ?? 0.5;
-    const signal = launchSignal(candidate, sizePercentile, momentumPercentile, momentum);
-    candidate.launch_score = signal.score;
-    candidate.launch_band = signal.band;
-    candidate.launch_timing = signal.timing;
-    candidate.launch_drivers = signal.drivers;
-  }
-
-  provisional.sort((a, b) => {
+  candidates.sort((a, b) => {
     if (b.implied_value !== a.implied_value) return b.implied_value - a.implied_value;
-    if (b.launch_score !== a.launch_score) return b.launch_score - a.launch_score;
+    if (b.conditional.value !== a.conditional.value) return b.conditional.value - a.conditional.value;
+    if (b.propensity !== a.propensity) return b.propensity - a.propensity;
     if (b.protocol.tvl_usd !== a.protocol.tvl_usd) return b.protocol.tvl_usd - a.protocol.tvl_usd;
     return a.protocol.slug < b.protocol.slug ? -1 : a.protocol.slug > b.protocol.slug ? 1 : 0;
   });
 
-  const uncertainty = bootstrapUncertainty(provisional, seeds, fit, model);
+  const uncertainty = bootstrapUncertainty(candidates, seeds, model, valuation, propensityBySlug);
 
-  const board: BoardRow[] = provisional.map((candidate, index) => {
+  const board: BoardRow[] = candidates.map((candidate, index) => {
     const p = candidate.protocol;
     const bounds = uncertainty.get(p.slug) ?? {
       value_low: candidate.implied_value,
@@ -1404,7 +2363,16 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
       rank_low: index + 1,
       rank_high: index + 1,
     };
-    const combined = candidate.momentum.multiplier * candidate.maturity.multiplier;
+    const conditionalValue = Math.max(1, Math.round(candidate.conditional.value));
+    const categoryKey = p.category ?? NULL_CATEGORY_KEY;
+    const categoryEvidence = propensitySpec.category_effects[categoryKey];
+    const band: TokenEvidence['band'] =
+      candidate.propensity < 0.3 ? 'low' : candidate.propensity >= 0.6 ? 'high' : 'medium';
+    const valuationTerms = candidate.conditional.applied_terms;
+    const conditionalFormula = valuationTerms.includes('size')
+      ? `10^(intercept + slope*log10(tvl_usd)${valuationTerms.includes('category') ? ' + category_offset_log10' : ''})${valuationTerms.some((term) => term !== 'size' && term !== 'category') ? ' plus validated extra terms' : ''}`
+      : 'flat peer TVL multiple';
+    const combined = conditionalValue > 0 ? candidate.conditional.value / candidate.conditional.base_value : 1;
     return {
       rank: index + 1,
       slug: p.slug,
@@ -1419,53 +2387,66 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
       symbol: p.symbol,
       token_status: 'pre-token',
       age_days: candidate.age,
+      conditional_launch_value_usd: conditionalValue,
       implied_value_usd: candidate.implied_value,
-      implied_value_kind: 'conditional-launch-valuation',
+      implied_value_kind: 'risk-adjusted-token-claim-value',
+      implied_value_formula: 'conditional_launch_value_usd * token_evidence_propensity',
       model: {
-        base_multiple: model.base_multiple,
-        growth_pct: candidate.momentum.winsorized_pct,
-        growth_multiplier: candidate.momentum.multiplier,
-        maturity_multiplier: candidate.maturity.multiplier,
         age_days: candidate.age,
+        chain_count: p.chains.length,
+        valuation_terms: valuationTerms,
+        propensity_features: propensitySpec.selected_features,
       },
       valuation: {
-        method: 'robust log-log peer size curve plus shrunken category value-capture offset, momentum and maturity',
+        method: `robust log-log peer size curve plus validation-surviving terms: ${valuationTerms.length > 0 ? valuationTerms.join(', ') : 'none'}`,
         conditional_value_statement:
           'value if a token launched with the protocol current TVL; not multiplied by any launch probability',
         peer_curve: {
-          intercept: roundTo(fit.intercept, 4),
-          slope: roundTo(fit.slope, 4),
+          intercept: roundTo(valuation.fit.intercept, 4),
+          slope: roundTo(valuation.fit.slope, 4),
           tvl_log10: roundTo(Math.log10(Math.max(1, p.tvl_usd)), 4),
-          predicted_log10_mcap: roundTo(fit.intercept + fit.slope * Math.log10(Math.max(1, p.tvl_usd)) + candidate.offset.offset_log10, 4),
+          predicted_log10_mcap: roundTo(candidate.conditional.log10_prediction, 4),
         },
         category_offset: {
-          offset_log10: candidate.offset.offset_log10,
-          factor: candidate.offset.factor,
-          effective_n: candidate.offset.effective_n,
-          evidence: candidate.offset.evidence,
+          offset_log10: candidate.conditional.offset.offset_log10,
+          factor: candidate.conditional.offset.factor,
+          effective_n: candidate.conditional.offset.effective_n,
+          evidence: candidate.conditional.offset.evidence,
         },
-        momentum: candidate.momentum,
-        maturity: candidate.maturity,
+        momentum: candidate.conditional.momentum,
+        maturity: candidate.conditional.maturity,
+        applied_terms: valuationTerms,
         combined_multiplier: roundTo(combined, 6),
-        base_value_usd: candidate.base_value_usd,
-        formula:
-          '10^(intercept + slope*log10(tvl_usd) + category_offset_log10) * momentum_multiplier * maturity_multiplier',
+        base_value_usd: Math.max(1, Math.round(candidate.conditional.base_value)),
+        formula: `${conditionalFormula} * token_evidence_propensity`,
+        validation_note: valuationValidation.note,
       },
-      launch_signal: {
-        label: 'prioritization heuristic only; not part of implied_value_usd and not a launch probability',
-        score_0_100: candidate.launch_score,
-        band: candidate.launch_band,
-        timing: candidate.launch_timing,
-        drivers: candidate.launch_drivers,
-        note: 'uses age, size, category and momentum to flag attention and timing; it makes no promise of a token or airdrop',
+      token_evidence: {
+        model_version: MODEL_VERSION,
+        label: 'token-evidence propensity (prioritization odds, not a launch probability)',
+        propensity: roundTo(candidate.propensity, 6),
+        odds: roundTo(candidate.propensity / Math.max(1e-9, 1 - candidate.propensity), 4),
+        log_odds: roundTo(candidate.log_odds, 4),
+        band,
+        selected_features: propensitySpec.selected_features,
+        category_evidence: {
+          category: p.category,
+          token_rate: categoryEvidence?.token_rate ?? null,
+          logit_coefficient: categoryEvidence?.logit_coefficient ?? 0,
+          effective_n: categoryEvidence?.effective_n ?? 0,
+        },
+        formula: propensitySpec.formula,
+        note: propensitySpec.note,
       },
       uncertainty: {
-        method: 'deterministic bootstrap of the peer size curve and category offsets',
+        method: 'deterministic bootstrap of the peer size curve, category offsets, surviving extra terms and propensity',
+        basis: 'risk-adjusted-token-claim-value',
         value_usd: [bounds.value_low, bounds.value_high],
         rank: [bounds.rank_low, bounds.rank_high],
         confidence: 'p10-p90',
       },
-      farm_steps: farmSteps(p, candidate.age).map(stepText),
+      farm_economics: candidate.farm,
+      farm_steps: farmSteps(p, candidate.age, candidate.farm.deposit_usd).map(stepText),
     };
   });
 
@@ -1501,6 +2482,8 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     ...fit.rows.map((row) => row.category),
   ];
   const categoryOffsets = categoryOffsetRecord(allCategories, stats, model);
+  const farmVerdictCounts: Record<'FARM NOW' | 'MARGINAL' | 'SKIP', number> = { 'FARM NOW': 0, MARGINAL: 0, SKIP: 0 };
+  for (const row of board) farmVerdictCounts[row.farm_economics.verdict] += 1;
 
   const radar: RadarData = {
     as_of: snapshot.as_of,
@@ -1516,8 +2499,9 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     live: liveRows(snapshot),
     peers: peerRows,
     audit,
-    model_spec: modelSpec(fit, momentum, model, seeds.length),
+    model_spec: modelSpec(fit, momentum, model, seeds.length, propensitySpec, valuationValidation),
     category_offsets: categoryOffsets,
+    farm_verdict_counts: farmVerdictCounts,
     snapshot_sha256: '',
   };
   radar.live_size = radar.live.length;
@@ -1592,6 +2576,18 @@ export function boardIssue(board: BoardRow[], snapshot: Snapshot, audit?: RadarA
     if (row.name.length === 0) return `${row.slug} has an empty name`;
     if (!Number.isSafeInteger(row.implied_value_usd) || row.implied_value_usd <= 0 || row.implied_value_usd > 100_000_000_000_000) {
       return `${row.slug} has implied value ${row.implied_value_usd}`;
+    }
+    if (!Number.isSafeInteger(row.conditional_launch_value_usd) || row.conditional_launch_value_usd <= 0 || row.conditional_launch_value_usd > 100_000_000_000_000) {
+      return `${row.slug} has conditional launch value ${row.conditional_launch_value_usd}`;
+    }
+    if (!Number.isFinite(row.token_evidence.propensity) || row.token_evidence.propensity <= 0 || row.token_evidence.propensity >= 1) {
+      return `${row.slug} has token-evidence propensity ${row.token_evidence.propensity}`;
+    }
+    if (!['FARM NOW', 'MARGINAL', 'SKIP'].includes(row.farm_economics.verdict)) {
+      return `${row.slug} has farm verdict ${row.farm_economics.verdict}`;
+    }
+    if (!Number.isFinite(row.farm_economics.net_after_carry_usd) || !Number.isFinite(row.farm_economics.net_per_hour_usd)) {
+      return `${row.slug} has a non-finite farm economics result`;
     }
     if (i > 0 && row.implied_value_usd > board[i - 1]!.implied_value_usd) {
       return `row ${i + 1} outranks row ${i} on implied value`;
