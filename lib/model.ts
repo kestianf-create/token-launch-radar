@@ -73,13 +73,13 @@ export const MODEL: ModelConstants = {
   maturity_range: 0.4,
   maturity_days: 1095,
   unknown_age_days: 365,
-  peer_tvl_floor_usd: 20_000_000,
-  peer_ratio_min: 0.005,
-  peer_ratio_max: 10,
+  peer_tvl_floor_usd: 15_000_000,
+  peer_ratio_min: 0.01,
+  peer_ratio_max: 5,
   robust_c: 1.5,
   robust_iterations: 40,
-  category_shrink_k: 3,
-  category_clamp_log10: 0.6,
+  category_shrink_k: 2,
+  category_clamp_log10: 0.2,
   momentum_weight: 0.3,
   momentum_winsor_quantile: 0.02,
   maturity_low: 0.94,
@@ -109,7 +109,7 @@ export const MODEL: ModelConstants = {
   nearest_peer_other_penalty: 0.6,
 };
 
-export const MODEL_VERSION = 'radar-4-prorata-farm-10pct';
+export const MODEL_VERSION = 'radar-5-quality-peers';
 
 export const EARLY_ROWS = 400;
 export const LIVE_ROWS = 32;
