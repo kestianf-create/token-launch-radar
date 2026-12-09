@@ -109,7 +109,7 @@ export const MODEL: ModelConstants = {
   nearest_peer_other_penalty: 0.6,
 };
 
-export const MODEL_VERSION = 'radar-6-family-odds';
+export const MODEL_VERSION = 'radar-7-live-scenarios';
 
 export const EARLY_ROWS = 400;
 export const LIVE_ROWS = 32;
